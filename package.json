@@ -1,0 +1,10 @@
+{
+  "name": "pokecatch-win-rate",
+  "version": "1.7.26",
+  "private": true,
+  "description": "PokeCatch 助手：胜率/练级与闪光、超级石、捕捉、化石、全收集预测",
+  "scripts": {
+    "test": "node --test extension/tests/*.test.mjs"
+  },
+  "type": "module"
+}
