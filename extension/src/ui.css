@@ -165,7 +165,7 @@
 }
 
 #pcwr-panel .pcwr-tabs.predict {
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
 }
 
 #pcwr-panel .pcwr-tabs button {
@@ -736,6 +736,11 @@
   line-height: 1.4;
 }
 
+#pcwr-panel .pcwr-pred-meta.pcwr-stone-best {
+  color: var(--pcwr-text);
+  font-weight: 650;
+}
+
 #pcwr-panel .pcwr-stone-badge {
   display: inline-flex;
   align-items: center;
@@ -772,54 +777,48 @@
   line-height: 1.45;
 }
 
-#pcwr-panel .pcwr-predict input[type='search'],
-#pcwr-panel .pcwr-predict input[type='date'],
-#pcwr-panel .pcwr-predict input[type='text'] {
+#pcwr-panel .pcwr-predict input[data-act="capture-query"] {
   width: 100%;
   box-sizing: border-box;
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 20px;
-  border: 1px solid var(--pcwr-line);
-  background: var(--pcwr-card);
-  color: var(--pcwr-text);
-  margin-bottom: 10px;
+  margin: 8px 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pcwr-line, #3a3d44);
+  background: #1a1c20;
+  color: inherit;
   font: inherit;
 }
 
-#pcwr-panel .pcwr-predict input:focus {
-  outline: none;
-  border-color: var(--pcwr-acc);
+#pcwr-panel .pcwr-dex-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
-#pcwr-panel .pcwr-predict .pcwr-dex-hit {
+#pcwr-panel .pcwr-dex-hit {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--pcwr-line);
-  border-radius: var(--pcwr-r-md);
-  background: transparent;
-  color: var(--pcwr-text);
-  cursor: pointer;
   text-align: left;
-  margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--pcwr-line, #3a3d44);
+  background: #22242a;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
-#pcwr-panel .pcwr-predict .pcwr-dex-hit:hover {
-  background: var(--pcwr-card);
+#pcwr-panel .pcwr-dex-hit.on {
+  border-color: rgba(125, 206, 160, 0.5);
 }
 
-#pcwr-panel .pcwr-predict .pcwr-dex-hit img {
-  width: 40px;
-  height: 40px;
-}
-
-#pcwr-panel .pcwr-predict .pcwr-dex-hit.on {
-  border-color: rgba(246, 196, 69, 0.45);
-  background: var(--pcwr-acc-soft);
-  color: var(--pcwr-acc);
+#pcwr-panel .pcwr-dex-hit img {
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
 }
 
 #pcwr-panel .pcwr-predict .pcwr-dex-reg {

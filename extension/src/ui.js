@@ -3,17 +3,11 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const PANEL_GEO_KEY = 'pcwr-panel-geo';
-  const PREDICT_TABS = new Set([
-    'shiny',
-    'stones',
-    'capture',
-    'dex',
-    'journal',
-  ]);
+  const PREDICT_TABS = new Set(['shiny', 'stones', 'capture', 'dex']);
 
   const state = {
     open: false,
-    tab: 'zone', // zone | league | event | train | shiny | stones | capture | dex | journal
+    tab: 'zone', // zone | league | event | train | shiny | stones | dex
     /** Snapshot of Game.S.team for 练级 tab */
     trainParty: null,
     trainResult: null,
@@ -28,13 +22,12 @@
     panes: {},
     /** Per-fight target lane id when pane=target */
     targetLane: {},
-    captureQuery: '',
-    journalDay: '',
-    journalMissedOnly: false,
     /** Expanded region keys on 收集 tab */
     dexOpen: {},
     /** 超级石子页：field | raid */
     stonePane: 'field',
+    /** 捕捉搜索框 */
+    captureQuery: '',
     help: false,
   };
 
@@ -141,13 +134,18 @@
 
   function syncTrainCacheValidity() {
     if (!PCWR.cache?.fpTrain || !PCWR.bridge.ready()) return;
-    if (!state.trainResult && !state.trainCacheMeta) return;
+    if (!state.trainResult && !state.trainCacheMeta) {
+      state.trainStale = false;
+      return;
+    }
     const live = PCWR.cache.fpTrain();
     const fp = state.trainCacheMeta?.fp;
-    if (!fp || !live || fp === live) return;
-    state.trainResult = null;
-    state.trainCacheMeta = null;
-    PCWR.cache.forgetTrain?.();
+    if (!fp || !live || fp === live) {
+      state.trainStale = false;
+      return;
+    }
+    // Keep the last plan on screen; XP ticks used to wipe it every few seconds.
+    state.trainStale = true;
   }
 
   function sanitizeTrainPayload(res) {
@@ -376,7 +374,6 @@
             <button type="button" data-tab="stones">超级石</button>
             <button type="button" data-tab="capture">捕捉</button>
             <button type="button" data-tab="dex">收集</button>
-            <button type="button" data-tab="journal">记录</button>
           </div>
         </div>
         <div class="pcwr-body" id="pcwr-body"></div>
@@ -394,28 +391,13 @@
     const panel = root.querySelector('#pcwr-panel');
     applyPanelGeo(panel);
     panel.addEventListener('click', onPanelClick);
-    panel.addEventListener('input', (e) => {
-      const el = e.target;
-      if (el?.matches?.('input[data-act="capture-query"]')) {
-        state.captureQuery = el.value || '';
-        const body = document.getElementById('pcwr-body');
-        if (body && state.tab === 'capture') {
-          const keep = el.selectionStart;
-          body.innerHTML = predictTabHtml('capture');
-          const again = body.querySelector('input[data-act="capture-query"]');
-          if (again) {
-            again.focus();
-            try {
-              again.setSelectionRange(keep, keep);
-            } catch {}
-          }
-        }
-        return;
-      }
-      if (el?.matches?.('input[data-act="journal-day"]')) {
-        state.journalDay = el.value || '';
-        render();
-      }
+    panel.addEventListener('input', onPanelInput);
+    panel.addEventListener('compositionstart', () => {
+      state.composing = true;
+    });
+    panel.addEventListener('compositionend', (e) => {
+      state.composing = false;
+      onPanelInput(e);
     });
     panel.addEventListener(
       'pointerover',
@@ -544,6 +526,39 @@
     }
   }
 
+  function onPanelInput(e) {
+    const inp = e.target.closest?.('[data-act="capture-query"]');
+    if (!inp) return;
+    state.captureQuery = inp.value;
+    if (state.composing) return;
+    render();
+  }
+
+  function snapshotFocus() {
+    const ae = document.activeElement;
+    const panel = document.getElementById('pcwr-panel');
+    if (!ae || !panel?.contains(ae)) return null;
+    if (ae.tagName !== 'INPUT' && ae.tagName !== 'TEXTAREA') return null;
+    return {
+      act: ae.getAttribute('data-act') || '',
+      start: ae.selectionStart,
+      end: ae.selectionEnd,
+    };
+  }
+
+  function restoreFocus(snap) {
+    if (!snap?.act) return;
+    const el = document.querySelector(`#pcwr-panel [data-act="${snap.act}"]`);
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+    el.focus();
+    try {
+      const len = el.value.length;
+      const start = Math.min(len, snap.start ?? len);
+      const end = Math.min(len, snap.end ?? start);
+      el.setSelectionRange(start, end);
+    } catch {}
+  }
+
   function onPanelClick(e) {
     const mon = e.target.closest('.pcwr-mon');
     if (mon?.dataset?.name) {
@@ -552,11 +567,10 @@
       return;
     }
     const t = e.target.closest(
-      '[data-act],[data-tab],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-set-target],[data-dex],[data-recalc]',
+      '[data-act],[data-tab],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-recalc],[data-dex],[data-set-target]',
     );
     if (!t) return;
     if (t.dataset.tab) {
-      // 化石已并入闪光；旧状态 / 缓存仍可能指向 fossils
       state.tab = t.dataset.tab === 'fossils' ? 'shiny' : t.dataset.tab;
       state.help = false;
       render();
@@ -565,18 +579,6 @@
     if (t.dataset.stonePane) {
       state.stonePane =
         t.dataset.stonePane === 'raid' ? 'raid' : 'field';
-      render();
-      return;
-    }
-    if (t.dataset.setTarget != null) {
-      const id = t.dataset.setTarget === '' ? null : +t.dataset.setTarget;
-      PCWR.predictCapture?.setTargetId?.(Number.isFinite(id) ? id : null);
-      render();
-      return;
-    }
-    if (t.dataset.dex != null) {
-      PCWR.predictCapture?.setTargetId?.(+t.dataset.dex);
-      state.captureQuery = '';
       render();
       return;
     }
@@ -620,17 +622,27 @@
       render();
       return;
     }
+    if (t.dataset.dex) {
+      const id = +t.dataset.dex;
+      if (Number.isFinite(id) && id > 0) {
+        PCWR.predictCapture?.setTargetId?.(id);
+        state.captureQuery = '';
+        render();
+      }
+      return;
+    }
+    if (t.dataset.setTarget !== undefined) {
+      const raw = t.dataset.setTarget;
+      PCWR.predictCapture?.setTargetId?.(raw === '' ? null : +raw);
+      render();
+      return;
+    }
     if (act === 'dex-toggle') {
       const key = t.dataset.reg;
       if (key) {
         state.dexOpen[key] = !state.dexOpen[key];
         render();
       }
-      return;
-    }
-    if (act === 'journal-missed') {
-      state.journalMissedOnly = !state.journalMissedOnly;
-      render();
       return;
     }
     if (act === 'toggle-done-raids') {
@@ -780,6 +792,7 @@
       if (hit && hit.fp === fp && hit.payload && !hit.payload.failed) {
         state.trainResult = hit.payload;
         state.trainCacheMeta = { fp: hit.fp, at: hit.at };
+        state.trainStale = false;
         render();
         return;
       }
@@ -808,6 +821,7 @@
       }
       const liveFp = PCWR.cache?.fpTrain?.() || fp;
       const payload = sanitizeTrainPayload(res);
+      state.trainStale = false;
       if (payload && !payload.failed && !payload.none) {
         PCWR.cache?.setTrain?.(liveFp, payload);
         state.trainCacheMeta = { fp: liveFp, at: Date.now() };
@@ -1359,8 +1373,14 @@
       state.trainCacheMeta?.at && res && !res.failed && !busy
         ? `<div class="pcwr-pred-meta pcwr-cache-note">${esc(
             PCWR.cache.cacheAgeLabel(state.trainCacheMeta.at),
-          )}</div>`
-        : '';
+          )}${
+            state.trainStale
+              ? ' · 队伍或等级已变，点「重算练级」更新'
+              : ''
+          }</div>`
+        : state.trainStale && res && !res.failed && !busy
+          ? `<div class="pcwr-pred-meta pcwr-cache-note">队伍或等级已变，点「重算练级」更新</div>`
+          : '';
     if (!res && !busy) {
       body = `<div class="pcwr-row pcwr-dim">在游戏里把要练的精灵放进队伍 → 刷新 → 推荐练级。只读，不写存档。</div>`;
     } else if (res?.failed) {
@@ -1548,8 +1568,11 @@
 
   function render() {
     ensureDom();
+    const focusSnap = snapshotFocus();
     hideMonPreview();
-    if (state.tab === 'fossils') state.tab = 'shiny';
+    if (state.tab === 'fossils' || state.tab === 'journal') {
+      state.tab = 'shiny';
+    }
     if (state.open) syncCacheValidity();
     const panel = document.getElementById('pcwr-panel');
     const body = document.getElementById('pcwr-body');
@@ -1562,6 +1585,7 @@
     if (!state.open) return;
     if (state.help) {
       body.innerHTML = helpHtml();
+      restoreFocus(focusSnap);
       return;
     }
 
@@ -1577,12 +1601,14 @@
 
     if (!PCWR.bridge.ready()) {
       body.innerHTML = banner + `<div class="pcwr-empty">等待游戏加载…</div>`;
+      restoreFocus(focusSnap);
       return;
     }
 
     // Predict tabs still work when BUILD mismatches (read-only cursors); battle sim stays gated.
     if (!build.ok && !PREDICT_TABS.has(state.tab)) {
       body.innerHTML = banner + `<div class="pcwr-empty">构建未验证，无法计算。</div>`;
+      restoreFocus(focusSnap);
       return;
     }
 
@@ -1591,11 +1617,13 @@
         banner += `<div class="pcwr-banner">游戏 BUILD 与扩展预期不一致，预测可能偏离实况。</div>`;
       }
       body.innerHTML = banner + predictTabHtml(state.tab);
+      restoreFocus(focusSnap);
       return;
     }
 
     if (!build.ok) {
       body.innerHTML = banner + `<div class="pcwr-empty">构建未验证，无法计算。</div>`;
+      restoreFocus(focusSnap);
       return;
     }
 
@@ -1605,6 +1633,7 @@
       ensureTrainParty();
       body.innerHTML = banner + trainResultHtml();
       if (state.progress?.key) updateProgressRow();
+      restoreFocus(focusSnap);
       return;
     }
 
@@ -1621,6 +1650,7 @@
 
     if (!fights.length) {
       body.innerHTML = banner + `<div class="pcwr-empty">${emptyMsg(state.tab)}</div>`;
+      restoreFocus(focusSnap);
       return;
     }
 
@@ -1640,6 +1670,7 @@
     }
 
     if (state.progress?.key) updateProgressRow();
+    restoreFocus(focusSnap);
   }
 
   PCWR.ui = { render, state };

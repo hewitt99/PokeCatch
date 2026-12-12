@@ -68,26 +68,22 @@
         if (boss?.name) who = PCWR.bridge.t(String(boss.name));
       }
     } catch {}
-    if (place && who) {
-      return isLeagueCh(ch) ? `${place}（${who}）` : `${place} · ${who}`;
-    }
-    return place || who || `第 ${ch} 关`;
+    return (
+      PCWR.place.formatWhere({
+        ch,
+        extra: who ? [who] : [],
+      }) ||
+      place ||
+      who ||
+      `第 ${ch} 关`
+    );
   }
 
-  /** Where to go in-game: region + gym/league + current / next / replay. */
+  /** Action after 地图 · 道馆 (hint only). */
   function chapterHint(f) {
-    const bits = [];
-    try {
-      const reg = PCWR.bridge.regionName(f.reg);
-      if (reg) bits.push(reg);
-    } catch {}
-    if (isLeagueCh(f.ch)) bits.push('剧情联盟');
-    else if (f.gym) bits.push('道馆');
-    if (f.here) bits.push('就打你现在停的这一关');
-    else if (f.replay) bits.push('已通关可重打');
-    else if (f.next === false) bits.push('就打你现在停的这一关');
-    else bits.push('推进路线上的下一关');
-    return bits.join(' · ');
+    if (f.here || f.next === false) return '就打你现在停的这一关';
+    if (f.replay) return '已通关可重打';
+    return '推进路线上的下一关';
   }
 
   function regionDone(reg) {

@@ -12,12 +12,21 @@
   function start() {
     PCWR.ui.render();
     PCWR.bridge.exposeDebug({ started: true });
-    try {
-      PCWR.predictJournal?.startObserver?.();
-    } catch {}
-    // Re-render occasionally so team changes in-game show up when panel is open
+    // Re-render occasionally so team changes in-game show up when panel is open.
+    // Skip while typing — innerHTML replace would kill the input.
     setInterval(() => {
-      if (PCWR.ui.state.open && !PCWR.sim.busy()) PCWR.ui.render();
+      if (!PCWR.ui.state.open || PCWR.sim.busy()) return;
+      const ae = document.activeElement;
+      const panel = document.getElementById('pcwr-panel');
+      if (PCWR.ui.state.composing) return;
+      if (
+        ae &&
+        panel?.contains(ae) &&
+        (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)
+      ) {
+        return;
+      }
+      PCWR.ui.render();
     }, 4000);
   }
 

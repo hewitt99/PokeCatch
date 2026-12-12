@@ -152,101 +152,85 @@
   }
 
   function zhPlace(raw, ch) {
-    const src = String(raw || '');
-    if (!src) return '';
-    let name = '';
-    try {
-      name = PCWR.bridge.ns().STORY.placeName?.({ name: src, ch }) || '';
-    } catch {}
-    if (!name || name === src) {
-      try {
-        name = PCWR.bridge.t(src) || src;
-      } catch {
-        name = src;
-      }
-    }
-    if (/^Route\s+/i.test(name)) return name.replace(/^Route\s+/i, '') + '号道路';
-    if (/^Routes\s+/i.test(name)) return name.replace(/^Routes\s+/i, '') + '号道路';
-    return name;
+    return PCWR.place?.zhName?.(raw, ch) || String(raw || '');
   }
 
-  function chapterTitle(ch) {
-    try {
-      const raw = PCWR.bridge.ns().STORY.CHAPTERS?.[ch]?.name;
-      if (raw) return zhPlace(raw, ch);
-    } catch {}
-    return '';
-  }
-
-  /** 图鉴同款：主线第NN章 / 联盟 · 名 / 接下来 · 名（该区最后一个联盟章之后）. */
-  function chapterMeta(ch) {
-    const N = PCWR.bridge.ns();
-    const CH = N.STORY?.CHAPTERS || [];
-    const reg = PCWR.bridge.regionOfCh?.(ch) || '';
-    const idxs = [];
-    for (let i = 0; i < CH.length; i++) {
-      if ((PCWR.bridge.regionOfCh(i) || '') === reg) idxs.push(i);
-    }
-    const pos = idxs.indexOf(ch);
-    let lastLeague = -1;
-    idxs.forEach((c, i) => {
-      if (CH[c]?.league) lastLeague = i;
-    });
-    const league = !!CH[ch]?.league;
-    const post = !league && lastLeague >= 0 && pos > lastLeague;
-    const kind = league ? 'league' : post ? 'post' : 'main';
-    const name = chapterTitle(ch);
-    let tag = [];
-    if (kind === 'post') tag = ['接下来', name].filter(Boolean);
-    else if (kind === 'league') tag = ['联盟', name].filter(Boolean);
-    else {
-      const n = String(Math.max(1, pos + 1)).padStart(2, '0');
-      tag = [`第${n}章`];
-    }
-    return { reg, kind, local: pos + 1, name, tag };
-  }
-
-  /** Same grain as 图鉴 / 超级石：地区 · 路线 · 第NN章|接下来 · 章节. */
+  /** 【地图】·【道馆】·路线 — 道馆=徽章 / 宝可梦联盟 / 打败联盟后. */
   function formatWildPlace(ch, routeName) {
-    const meta = chapterMeta(ch);
+    const meta = PCWR.place?.chapterMeta?.(ch) || {
+      reg: PCWR.bridge.regionOfCh?.(ch) || '',
+      gym: '',
+      name: '',
+      kind: 'main',
+    };
     const regName = meta.reg ? PCWR.bridge.regionName(meta.reg) : '';
+    const gym = meta.gym || '';
     const route = zhPlace(routeName, ch);
+    const extra = [];
+    if (meta.kind === 'post' && meta.name && meta.name !== gym && meta.name !== route) {
+      extra.push(meta.name);
+    }
+    if (route && route !== gym) extra.push(route);
     return {
       reg: meta.reg,
       regName,
-      chapter: meta.name,
+      chapter: gym,
       chapterKind: meta.kind,
-      chapterTag: meta.tag,
+      chapterTag: extra,
       route,
+      gym,
     };
   }
 
-  function poolHitsTarget(pool, targetId, chapter) {
+  function poolAvgLv(pool) {
+    let tw = 0;
+    let acc = 0;
+    for (const e of pool || []) {
+      const w = +e.w;
+      const p = +e.pct;
+      const wt = w > 0 ? w : p > 0 ? p : 0;
+      if (!(wt > 0)) continue;
+      const lo = +e.min || 1;
+      const hi = Math.max(lo, +e.max || lo);
+      acc += wt * ((lo + hi) / 2);
+      tw += wt;
+    }
+    return tw > 0 ? acc / tw : 0;
+  }
+
+  function foughtId(id, level, chapter) {
+    const stages = stageIds(id, level, chapter);
+    return stages[stages.length - 1] || +id;
+  }
+
+  function poolHitsFam(pool, famSet, chapter) {
     let pct = 0;
     let min = Infinity;
     let max = 0;
-    let onPct = 0;
     for (const e of pool || []) {
       const p = +e.pct || 0;
       if (!(p > 0) && !(+e.w > 0)) continue;
       const lo = +e.min || 1;
       const hi = Math.max(lo, +e.max || lo);
       const hit =
-        +e.id === +targetId ||
-        stageIds(+e.id, hi, chapter).includes(+targetId);
+        famSet.has(+e.id) ||
+        famSet.has(foughtId(+e.id, lo, chapter)) ||
+        famSet.has(foughtId(+e.id, hi, chapter));
       if (!hit) continue;
       pct += p;
       min = Math.min(min, lo);
       max = Math.max(max, hi);
-      if (e.on !== false) onPct += p;
     }
     if (!(pct > 0)) return null;
     return {
       pct,
-      onPct,
       min: Number.isFinite(min) ? min : 1,
       max: max || 1,
     };
+  }
+
+  function poolHitsTarget(pool, targetId, chapter) {
+    return poolHitsFam(pool, new Set([+targetId]), chapter);
   }
 
   function routeBand(ST, ch, index, n) {
@@ -256,8 +240,29 @@
     return null;
   }
 
-  /** Pokédex-style: every story route, not the live battle node. */
-  function listWildSpots(targetId) {
+  function parseAt(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const m = s.match(/^([a-z]+):(.+)$/i);
+    if (m) return { reg: m[1].toLowerCase(), place: m[2].trim() };
+    return { reg: null, place: s };
+  }
+
+  function stepMatchesAt(stepName, ch, atList) {
+    if (!atList?.length) return true;
+    const reg = PCWR.bridge.regionOfCh?.(ch) || '';
+    return atList.some((raw) => {
+      const p = parseAt(raw);
+      if (!p?.place) return false;
+      if (stepName !== p.place) return false;
+      if (p.reg && reg && p.reg !== reg) return false;
+      return true;
+    });
+  }
+
+  function listFamSpots(famIds, limit = SPOT_LIMIT, atList) {
+    const famSet = new Set((famIds || []).map((n) => +n).filter((n) => n > 0));
+    if (!famSet.size) return [];
     const N = PCWR.bridge.ns();
     const ST = N.STORY;
     const Adv = N.Adventure;
@@ -265,6 +270,7 @@
     if (!Adv?.zonePool) return [];
     const unlocked = N.Game?.S?.adv?.unlocked | 0;
     const spots = [];
+    const onlyAt = Array.isArray(atList) && atList.length ? atList : null;
     CH.forEach((chObj, ch) => {
       if (!chObj) return;
       const steps = (chObj.steps || []).filter((s) => s.kind === 'route');
@@ -273,6 +279,7 @@
         if (!(step.areas?.length || step.species?.length || step.habitat)) {
           return;
         }
+        if (onlyAt && !stepMatchesAt(step.name, ch, onlyAt)) return;
         const node = {
           ...step,
           lv: step.lv || routeBand(ST, ch, i, steps.length),
@@ -283,7 +290,7 @@
         } catch {
           return;
         }
-        const hit = poolHitsTarget(pool, targetId, ch);
+        const hit = poolHitsFam(pool, famSet, ch);
         if (!hit) return;
         const place = formatWildPlace(ch, step.name);
         spots.push({
@@ -291,6 +298,7 @@
           routeKey: step.name,
           lock: ch > unlocked,
           pool,
+          poolLv: poolAvgLv(pool),
           ...hit,
           ...place,
         });
@@ -302,7 +310,35 @@
         b.pct - a.pct ||
         a.ch - b.ch,
     );
-    return spots.slice(0, SPOT_LIMIT);
+    return spots.slice(0, limit);
+  }
+
+  function listWildSpots(targetId) {
+    return listFamSpots([+targetId], SPOT_LIMIT);
+  }
+
+  function remainingFamAtPool(S, pool, famSet, chapter, cursor, need) {
+    const want = Math.max(1, need | 0);
+    let got = 0;
+    let last = null;
+    for (let index = cursor; index < cursor + WILD_SCAN; index++) {
+      const rng = wildspRng(S, index);
+      const hit = pickWildEntry(pool, rng);
+      if (!hit) continue;
+      const foe = foughtId(hit.id, hit.level, chapter);
+      if (!famSet.has(+foe) && !famSet.has(+hit.id)) continue;
+      got += 1;
+      last = {
+        remaining: index - cursor + 1,
+        level: hit.level,
+        baseId: hit.id,
+        foe,
+        got,
+        exact: got >= want,
+      };
+      if (got >= want) return last;
+    }
+    return last;
   }
 
   function remainingAtPool(S, pool, targetId, chapter, cursor) {
@@ -319,6 +355,87 @@
       };
     }
     return null;
+  }
+
+  function spotLine(s, remainTxt) {
+    const lv =
+      s.min === s.max ? `Lv.${s.min}` : `Lv.${s.min}–${s.max}`;
+    return PCWR.place.formatWhere({
+      ch: s.ch,
+      reg: s.reg,
+      gym: s.chapter || s.gym,
+      extra: [...(s.chapterTag || []), lv, remainTxt],
+    });
+  }
+
+  /**
+   * Wilds-until-N family KOs on each story route (shared wildN).
+   * need = stone next.remaining (effective KOs still required).
+   */
+  function predictFamGrind(famIds, need, opts = {}) {
+    const fam = (famIds || []).map((n) => +n).filter((n) => n > 0);
+    const famSet = new Set(fam);
+    const want = Math.max(1, need | 0);
+    if (!famSet.size) return { status: 'none', spots: [] };
+    const S = opts.state || PCWR.predictRng.saveState();
+    if (!S) return { status: 'unknown', spots: [] };
+    const atList = opts.at
+      ? Array.isArray(opts.at)
+        ? opts.at
+        : [opts.at]
+      : null;
+    const spots = listFamSpots(fam, opts.limit || 8, atList);
+    if (!spots.length) return { status: 'absent', spots: [] };
+    const cursor = PCWR.predictRng.wildCursor(S);
+    const rows = spots.map((s) => {
+      const next = remainingFamAtPool(S, s.pool, famSet, s.ch, cursor, want);
+      const remain =
+        next?.exact
+          ? `差 ${next.remaining} 次野外`
+          : next?.got
+            ? `扫到 ${next.got}/${want}，暂未凑满`
+            : '暂未扫到';
+      const poolLv = s.poolLv || (s.min + s.max) / 2 || 1;
+      const fights = next?.exact
+        ? next.remaining
+        : s.pct > 0
+          ? want / s.pct
+          : null;
+      const score =
+        fights != null && poolLv > 0 ? fights * poolLv : Number.POSITIVE_INFINITY;
+      return {
+        ch: s.ch,
+        reg: s.reg,
+        regName: s.regName,
+        chapter: s.chapter,
+        route: s.route,
+        routeKey: s.routeKey,
+        lock: s.lock,
+        pct: s.pct,
+        min: s.min,
+        max: s.max,
+        poolLv,
+        remaining: next?.exact ? next.remaining : null,
+        score,
+        got: next?.got ?? 0,
+        need: want,
+        place: PCWR.place.formatWhere({
+          ch: s.ch,
+          reg: s.reg,
+          gym: s.chapter || s.gym,
+          extra: s.chapterTag || [],
+        }),
+        line: spotLine(s, remain),
+      };
+    });
+    rows.sort(
+      (a, b) =>
+        (a.lock ? 1 : 0) - (b.lock ? 1 : 0) ||
+        (a.score ?? 1e18) - (b.score ?? 1e18) ||
+        (a.remaining ?? 1e9) - (b.remaining ?? 1e9) ||
+        b.pct - a.pct,
+    );
+    return { status: 'ready', cursor, need: want, spots: rows };
   }
 
   /**
@@ -343,13 +460,9 @@
     const cursor = PCWR.predictRng.wildCursor(S);
     const rows = spots.map((s) => {
       const next = remainingAtPool(S, s.pool, id, s.ch, cursor);
-      const lv =
-        s.min === s.max ? `Lv.${s.min}` : `Lv.${s.min}–${s.max}`;
       const remain =
         next?.remaining != null ? `差 ${next.remaining} 次` : '暂未扫到下一场';
-      const line = [s.regName, s.route, ...(s.chapterTag || []), lv, remain]
-        .filter(Boolean)
-        .join(' · ');
+      const line = spotLine(s, remain);
       return {
         ch: s.ch,
         reg: s.reg,
@@ -361,7 +474,6 @@
         pct: s.pct,
         min: s.min,
         max: s.max,
-        lv,
         remaining: next?.remaining ?? null,
         exact: next?.exact ?? null,
         line,
@@ -441,6 +553,7 @@
     searchDex,
     predictCapture,
     predictWildEncounter,
+    predictFamGrind,
     speciesCaptureProbability,
   };
 })();

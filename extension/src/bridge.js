@@ -2,7 +2,7 @@
   'use strict';
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
   /** Keep in sync with extension/manifest.json version. */
-  const VERSION = '1.7.29';
+  const VERSION = '1.7.37';
   PCWR.VERSION = VERSION;
   const EXPECTED = window.__pcwrExpectedBuild || '2df7d0f5fb';
 
