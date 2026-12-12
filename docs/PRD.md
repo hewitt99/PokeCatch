@@ -1,6 +1,6 @@
 # PokeCatch 助手 PRD
 
-- 版本：对照扩展 **v1.7.26**
+- 版本：对照扩展 **v1.7.29**
 - 形态：Chrome MV3 解压扩展，注入 [pokecatch-online.app](https://pokecatch-online.app/)
 - 原则：**只读**。本地沙箱试跑与固定随机流推算；不代打、不预读抽奖、不写存档。
 
@@ -46,7 +46,7 @@
 | 捕捉 | 按下一闪场次估三种球果 | 中 | 只服务「下一只野外闪」那一场 |
 | 收集 | 分区收录缺口、✨×2 | 高 | 必须用 dexAny 不是持有 |
 | 记录 | 本地日期闪光日志 | 中 | 仅本机、无导出 |
-| 工具栏图标 | 打开游戏页 | 低 | Service Worker 常显示「无效」，**不影响页内助手** |
+| 工具栏图标 | 打开说明 popup，链到游戏 | 高 | 无后台 Service Worker，扩展页不再显示「无效」 |
 
 ### 4.2 体验问题（按严重度）
 
@@ -65,15 +65,15 @@
 
 **P2 工程**
 
-8. `ui.js` ~2000 行、`sim.js` ~1500 行，面板状态与 HTML 拼在同一层。可替换，但改 IA 成本高。
-9. 后台 SW 对页内功能非必要，却占用扩展页「错误」注意力。
+8. `ui.js` 面板壳与 `ui-predict.js` 预测 Tab HTML 已拆开；`sim.js` 仍偏大。
+9. 工具栏改为 popup，不再注册后台 Service Worker。
 
 ### 4.3 架构（保持可抽换）
 
 ```
 early.js (MAIN, document_start) → 钩住游戏 namespace
 boot.js + src/* (MAIN, idle)    → 只读计算 + 浮层 UI
-background.js                   → 仅工具栏打开游戏（可缺失）
+popup.html                      → 工具栏说明（无 Service Worker）
 ```
 
 数据流必须单向：`Game.S 快照 → sandbox 试跑 / fixedRoll 推算 → UI 展示`。禁止写回 `Game.S`。
@@ -142,11 +142,11 @@ background.js                   → 仅工具栏打开游戏（可缺失）
 
 ## 9. 路线图
 
-**已做（1.7.21–1.7.26）**  
-目标档当前队保底；超级石 ETA / 子 Tab；活动接入超级团体战；面板加大；面板内说明；胜率标注抽样局数；README / package 与 Tab 对齐。
+**已做（1.7.21–1.7.29）**  
+目标档当前队保底；超级石 ETA / 子 Tab；活动接入超级团体战；面板加大；面板内说明；胜率标注抽样局数；README / package 与 Tab 对齐；toolbar popup 替代 SW；`ui-predict.js` 拆预测渲染；mega `startZone`+6 人队与 `pickFloor` 最小回归。
 
 **下一轮（建议）**
 
-1. SW：扩展页说明或改为不依赖后台的 toolbar。  
-2. 抽 `ui.js` 的 Tab 渲染，不改数据流。  
-3. 给 mega raid / 目标保底加最小回归，而不是先堆全量战斗单测。
+1. 战斗 Tab HTML 继续从 `ui.js` 抽出，仍保持单向数据流。  
+2. 捕捉页按章节 spots 的手测对照。  
+3. 需要时再加 sandbox 级战斗单测，而不是先堆全量。

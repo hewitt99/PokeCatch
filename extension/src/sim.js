@@ -249,6 +249,7 @@
       });
       if (f.reg) G.enterRegion(f.reg);
       Object.assign(S, { team, road: null });
+      // Super raid: Adventure.startZone + current S.team of 6 (lib/fight-kind.mjs).
       if (!A.startZone(f.id)) {
         return { win: false, prog: 0, off: true };
       }

@@ -14,7 +14,7 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 
 改代码后：先在扩展页点**重新加载**，再对游戏页**硬刷新**（钩子在 `document_start`）。面板版本以标题栏 `v…` 为准，须与 `extension/manifest.json` 一致。
 
-扩展页若显示 **Service Worker（无效）**：后台脚本只负责点工具栏图标打开游戏。页内「助手」能开就可以忽略。
+工具栏图标打开说明弹窗（无后台 Service Worker）。页内功能只走 content script，右下角「助手」能开即可。
 
 若同时装着「遇见」等预测扩展，建议只开一个预测面板，避免双浮窗。
 
@@ -69,11 +69,14 @@ npm test
 ```
 extension/
   manifest.json
+  popup.html          # 工具栏说明，无 Service Worker
   content/early.js
   content/boot.js
-  src/bridge.js · team.js · fights.js · sim.js · train.js · target.js · ui.js
+  src/bridge.js · team.js · fights.js · sim.js · train.js · target.js
+  src/ui.js · ui-predict.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils · journal
 docs/PRD.md
+lib/chance.mjs · fight-kind.mjs
 ```
 
 ## 致谢

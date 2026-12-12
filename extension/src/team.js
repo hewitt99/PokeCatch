@@ -10,6 +10,7 @@
     const N = PCWR.bridge.ns();
     try {
       if (fight?.kind === 'raid') return N.CONFIG?.RAID?.MINE || 2;
+      // mega: current 6 (lib/fight-kind.mjs MEGA_RAID.teamSize)
       if (fight?.kind === 'wb' || fight?.kind === 'mega')
         return N.CONFIG?.WORLDBOSS?.TEAM || N.CONFIG?.TEAM_SIZE || 6;
       return N.CONFIG?.TEAM_SIZE || 6;

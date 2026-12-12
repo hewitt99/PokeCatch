@@ -7,6 +7,7 @@ import {
   avgProg,
   avgWonSteps,
   beats,
+  pickFloor,
   seq,
   dedupeByKind,
   pickCandidates,
@@ -43,6 +44,14 @@ describe('chance helpers', () => {
       true,
     );
     assert.equal(beats(null, { wins: 1, steps: 1, prog: 1 }), false);
+  });
+
+  it('pickFloor keeps live when it beats search', () => {
+    const search = { wins: 30, steps: 50, prog: 1 };
+    const live = { wins: 48, steps: 40, prog: 1 };
+    assert.equal(pickFloor(search, live), live);
+    assert.equal(pickFloor(live, search), live);
+    assert.equal(pickFloor(search, null), search);
   });
 
   it('seq', () => {

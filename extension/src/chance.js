@@ -37,6 +37,10 @@
     return false;
   }
 
+  function pickFloor(search, live, faster = 0.97) {
+    return beats(live, search, faster) ? live : search;
+  }
+
   function seq(from, n) {
     return Array.from({ length: n }, (_, k) => from + k);
   }
@@ -80,6 +84,7 @@
     avgProg,
     avgWonSteps,
     beats,
+    pickFloor,
     seq,
     dedupeByKind,
     pickCandidates,

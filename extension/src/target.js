@@ -689,7 +689,7 @@
     if (liveFilled.length && fitsOk(f, liveFilled, base)) {
       const asIs = await player.final(liveFilled, FINAL);
       tick();
-      if (chance.beats(asIs, top, FASTER)) top = asIs;
+      top = chance.pickFloor(top, asIs, FASTER);
     }
     const diag =
       top.wins === 0 && top.n > 0
@@ -888,9 +888,7 @@
         pct: chance.pct(rs.filter((r) => r.win).length, FINAL),
         prog: chance.avgProg(rs),
       };
-      if (chance.beats(liveTop, searchTop)) {
-        return packLane(lane, liveTop, byUid);
-      }
+      return packLane(lane, chance.pickFloor(searchTop, liveTop), byUid);
     }
     const won = rs.filter((r) => r.win);
     const top = {
