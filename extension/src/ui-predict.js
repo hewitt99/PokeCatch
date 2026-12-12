@@ -1,15 +1,10 @@
-/** Predict-tab HTML (闪光/石/捕捉/收集/记录). ui.js owns panel state and events. */
+/** Predict-tab HTML (闪光/石/收集). ui.js owns panel state and events. */
 (function () {
   'use strict';
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   let esc = (s) => String(s ?? '');
   let state = {};
-
-  function fmtPct(p) {
-    if (p == null || !Number.isFinite(p)) return '—';
-    return `${(p * 100).toFixed(2)}%`;
-  }
 
   function kindLabel(kind) {
     if (kind === 'single') return '野外单遇掉落';
@@ -206,6 +201,35 @@
       ${s.rules ? `<div class="pcwr-pred-meta">条件：${esc(s.rules)}</div>` : ''}
       ${!s.complete ? `<div class="pcwr-pred-meta">${esc(own)}</div>` : ''}
       ${where ? `<div class="pcwr-pred-meta">${esc(where)}</div>` : ''}
+      ${
+        (s.grind || [])
+          .map(
+            (g) =>
+              `<div class="pcwr-pred-meta${g.lock ? ' pcwr-dim' : ''}${
+                g.best ? ' pcwr-stone-best' : ''
+              }">刷：${esc(g.line)}${
+                g.poolLv
+                  ? ` · 路上均Lv.${Math.round(g.poolLv)}`
+                  : ''
+              }${g.best ? ' · 推荐' : ''}${g.lock ? ' · 未解锁' : ''}</div>`,
+          )
+          .join('')
+      }
+      ${
+        s.grindBest
+          ? `<div class="pcwr-stone-status">推荐去 ${esc(
+              s.grindBest.place || s.grindBest.line,
+            )}${
+              s.grindBest.remaining != null
+                ? ` · 差 ${s.grindBest.remaining} 次野外`
+                : ''
+            }${
+              s.grindBest.poolLv
+                ? ` · 路上均Lv.${Math.round(s.grindBest.poolLv)}`
+                : ''
+            }（${esc(s.grindBest.why)}）</div>`
+          : ''
+      }
       ${goWin}
     </div>`;
   }
@@ -270,84 +294,6 @@
     </div>`;
   }
 
-  function captureWildHtml(wild, targetName) {
-    if (!wild) return '';
-    if (wild.status === 'absent' || (wild.status !== 'ready' && !wild.spots?.length)) {
-      return `<div class="pcwr-pred-card"><b>野外</b>
-        <div class="pcwr-pred-meta">${esc(targetName || '')} · ${esc(
-          wild.reason || '图鉴路线里遇不到',
-        )}</div>
-      </div>`;
-    }
-    if (wild.status !== 'ready') {
-      return `<div class="pcwr-pred-card"><b>野外</b>
-        <div class="pcwr-pred-meta">${esc(wild.reason || '暂时算不出')}</div></div>`;
-    }
-    const cards = (wild.spots || [])
-      .map((s) => {
-        return `<div class="pcwr-pred-card${s.lock ? ' pcwr-dim' : ''}"><b>野外</b>
-          <div class="pcwr-pred-meta">${esc(s.line || '')}${
-            s.lock ? ' · 未解锁' : ''
-          }</div>
-        </div>`;
-      })
-      .join('');
-    return (
-      cards +
-      (wild.note
-        ? `<div class="pcwr-row pcwr-dim">${esc(wild.note)}</div>`
-        : '')
-    );
-  }
-
-  function captureTabHtml() {
-    const q = state.captureQuery || '';
-    const res = PCWR.predictCapture?.predictCapture?.();
-    const hits = q ? PCWR.predictCapture?.searchDex?.(q, 20) || [] : [];
-    const target = res?.target;
-    const wild = res?.wild;
-    let body = `<div class="pcwr-predict">
-      ${predictRefreshBar(
-        target || res?.targetId
-          ? `<button type="button" data-set-target="">清除目标</button>`
-          : '',
-      )}
-      <div class="pcwr-pred-h">搜索目标：按图鉴章节/路线列出野外还要约多少场；下面是下一只闪光场的抓住率（果子）。</div>
-      <input type="search" data-act="capture-query" placeholder="输入中文名或编号" value="${esc(q)}" />`;
-    if (hits.length) {
-      body += hits
-        .map(
-          (h) =>
-            `<button type="button" class="pcwr-dex-hit${res?.targetId === h.id ? ' on' : ''}" data-dex="${h.id}">
-              <img src="${esc(h.sprite)}" alt="" /><span>${esc(h.name)}（${h.id}）· 游戏捕获值 ${h.captureRate ?? '—'}</span>
-            </button>`,
-        )
-        .join('');
-    }
-    if (res?.targetId) {
-      body += `<div class="pcwr-pred-h">野外（按章节）</div>`;
-      body += captureWildHtml(wild, target?.name);
-      body += `<div class="pcwr-pred-h">闪光场抓住率（参考）</div>`;
-      if (target?.remaining != null) {
-        body += `<div class="pcwr-pred-card"><b>目标：${esc(target.name)}</b>
-          <div class="pcwr-pred-meta">按大约 ${target.remaining} 场后的那只闪光来算 · 不吃果时抓住率约 ${fmtPct(target.baseP)}</div></div>`;
-        body += (target.scenarios || [])
-          .map(
-            (s) =>
-              `<div class="pcwr-pred-card"><b>${esc(s.label)}</b>
-                <div class="pcwr-pred-meta">抓住率约 ${fmtPct(s.probability)} · ${
-                  s.success == null ? '还不能判定' : s.success ? '这次球会成功' : '这次球会失败'
-                }</div></div>`,
-          )
-          .join('');
-      } else {
-        body += `<div class="pcwr-row pcwr-dim">暂时算不到下一只闪光场，普通遭遇仍可用。</div>`;
-      }
-    }
-    body += `</div>`;
-    return body;
-  }
-
   function dexTabHtml() {
     const res = PCWR.predictDex?.predictDex?.();
     if (!res || res.status !== 'ready') {
@@ -389,38 +335,88 @@
     </div>`;
   }
 
-  function journalTabHtml() {
-    const day =
-      state.journalDay ||
-      PCWR.predictJournal?.dayKey?.(Date.now()) ||
-      '';
-    const rows =
-      PCWR.predictJournal?.listByDay?.(day, {
-        missedOnly: state.journalMissedOnly,
-      }) || [];
-    const list = rows
-      .map((r) => {
-        const st =
-          r.status === 'caught'
-            ? '已抓住'
-            : r.status === 'missed'
-              ? '跑了 / 没抓'
-              : '结果还不确定';
-        const t = new Date(r.at).toLocaleTimeString();
-        return `<div class="pcwr-pred-card"><b>${esc(r.name)}</b>
-          <div class="pcwr-pred-meta">${t} · ${st}</div></div>`;
-      })
+  function fmtPct(p) {
+    if (p == null || !Number.isFinite(+p)) return '—';
+    const n = +p;
+    if (n <= 0) return '0%';
+    return `${(n * 100).toFixed(n < 0.01 ? 2 : 1)}%`;
+  }
+
+  function captureWildHtml(wild) {
+    if (!wild) return '';
+    if (wild.status === 'absent' || (wild.status !== 'ready' && !wild.spots?.length)) {
+      return `<div class="pcwr-pred-card"><b>野外</b>
+        <div class="pcwr-pred-meta">${esc(wild.reason || '图鉴路线里遇不到')}</div>
+      </div>`;
+    }
+    if (wild.status !== 'ready') {
+      return `<div class="pcwr-pred-card"><b>野外</b>
+        <div class="pcwr-pred-meta">${esc(wild.reason || '暂时算不出')}</div></div>`;
+    }
+    const cards = (wild.spots || [])
+      .map(
+        (s) =>
+          `<div class="pcwr-pred-card${s.lock ? ' pcwr-dim' : ''}"><b>野外</b>
+            <div class="pcwr-pred-meta">${esc(s.line || '')}${
+              s.lock ? ' · 未解锁' : ''
+            }</div>
+          </div>`,
+      )
       .join('');
-    return `<div class="pcwr-predict">
+    return (
+      cards +
+      (wild.note
+        ? `<div class="pcwr-row pcwr-dim">${esc(wild.note)}</div>`
+        : '')
+    );
+  }
+
+  function captureTabHtml() {
+    const q = state.captureQuery || '';
+    const res = PCWR.predictCapture?.predictCapture?.();
+    const hits = q ? PCWR.predictCapture?.searchDex?.(q, 20) || [] : [];
+    const target = res?.target;
+    const wild = res?.wild;
+    let body = `<div class="pcwr-predict">
       ${predictRefreshBar(
-        `<button type="button" data-act="journal-missed">${
-          state.journalMissedOnly ? '显示全部' : '只看没抓住的'
-        }</button>`,
+        target || res?.targetId
+          ? `<button type="button" data-set-target="">清除目标</button>`
+          : '',
       )}
-      <div class="pcwr-pred-h">按日期看你遇到过的野外闪光。关掉面板也会继续记。</div>
-      <input type="date" data-act="journal-day" value="${esc(day)}" />
-      <div class="pcwr-pred-list">${list || '<div class="pcwr-row pcwr-dim">这天还没有记录</div>'}</div>
-    </div>`;
+      <div class="pcwr-pred-h">搜索目标：按地图 · 道馆 · 路线列出野外还要约多少场。</div>
+      <input type="search" data-act="capture-query" placeholder="输入中文名或编号" value="${esc(q)}" autocomplete="off" />`;
+    if (hits.length) {
+      body += `<div class="pcwr-dex-hits">${hits
+        .map(
+          (h) =>
+            `<button type="button" class="pcwr-dex-hit${res?.targetId === h.id ? ' on' : ''}" data-dex="${h.id}">
+              <img src="${esc(h.sprite)}" alt="" /><span>${esc(h.name)}（${h.id}）· 捕获值 ${h.captureRate ?? '—'}</span>
+            </button>`,
+        )
+        .join('')}</div>`;
+    }
+    if (res?.targetId) {
+      body += `<div class="pcwr-pred-h">野外（按章节）</div>`;
+      body += captureWildHtml(wild);
+      body += `<div class="pcwr-pred-h">闪光场抓住率（参考）</div>`;
+      if (target?.remaining != null) {
+        body += `<div class="pcwr-pred-card"><b>目标：${esc(target.name)}</b>
+          <div class="pcwr-pred-meta">按大约 ${target.remaining} 场后的那只闪光来算 · 不吃果时抓住率约 ${fmtPct(target.baseP)}</div></div>`;
+        body += (target.scenarios || [])
+          .map(
+            (s) =>
+              `<div class="pcwr-pred-card"><b>${esc(s.label)}</b>
+                <div class="pcwr-pred-meta">抓住率约 ${fmtPct(s.probability)} · ${
+                  s.success == null ? '还不能判定' : s.success ? '这次球会成功' : '这次球会失败'
+                }</div></div>`,
+          )
+          .join('');
+      } else {
+        body += `<div class="pcwr-row pcwr-dim">暂时算不到下一只闪光场，普通遭遇仍可用。</div>`;
+      }
+    }
+    body += `</div>`;
+    return body;
   }
 
   function helpHtml() {
@@ -432,8 +428,8 @@
         <div class="pcwr-pred-meta">练级：按当前 6 人队估 XP/步，并结合升级果拐点。结果按队伍指纹缓存，点「重算练级」刷新。</div></div>
       <div class="pcwr-pred-card"><b>下一闪 / 下一石</b>
         <div class="pcwr-pred-meta">闪光含野外与化石。超级石分野外与超级团体战；时段未到会显示大约几小时后。无固定道路的石（如班基拉斯）任意处打赢目标精灵即计次。</div></div>
-      <div class="pcwr-pred-card"><b>图鉴与记录</b>
-        <div class="pcwr-pred-meta">收集看图鉴收录（进化过即算），与游戏 ✨×2 一致；达成后仅本区野外/化石异色 ×2。记录按本机日期记下野外闪光。</div></div>
+      <div class="pcwr-pred-card"><b>图鉴</b>
+        <div class="pcwr-pred-meta">收集看图鉴收录（进化过即算），与游戏 ✨×2 一致；达成后仅本区野外/化石异色 ×2。</div></div>
       <div class="pcwr-pred-meta">拖标题栏移动面板，右下角改大小。点精灵格复制中文名。工具栏图标打开说明（无后台脚本）；助手在游戏页右下角。</div>
     </div>`;
   }
@@ -445,15 +441,12 @@
         if (tab === 'stones') return stonesTabHtml();
         if (tab === 'capture') return captureTabHtml();
         if (tab === 'dex') return dexTabHtml();
-        if (tab === 'journal') return journalTabHtml();
         return '';
       };
-      // journal/capture/dex: UI filters; stones: 现在可刷 depends on live time/place
       if (
-        tab === 'journal' ||
-        tab === 'capture' ||
         tab === 'dex' ||
         tab === 'stones' ||
+        tab === 'capture' ||
         !PCWR.cache?.memoPredict
       ) {
         return run();

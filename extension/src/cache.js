@@ -109,7 +109,7 @@
           const m = G.getMon(u);
           if (!m) return `${u}:?`;
           const rank = PCWR.team.rankOf?.(m) || 0;
-          return `${u}:${m.id}|${m.level | 0}|${m.xp | 0}|${rank}`;
+          return `${u}:${m.id}|${m.level | 0}|${rank}`;
         })
         .join(',');
     } catch {
@@ -122,7 +122,7 @@
       const S = PCWR.bridge.ns().Game.S;
       const unlocked = S?.adv?.unlocked | 0;
       const chapter = S?.adv?.chapter | 0;
-      return `tr1|${buildTag()}|${unlocked}|${chapter}|${partyTrainDigest()}`;
+      return `tr2|${buildTag()}|${unlocked}|${chapter}|${partyTrainDigest()}`;
     } catch {
       return `tr1|${buildTag()}|0`;
     }

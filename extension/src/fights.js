@@ -70,8 +70,10 @@
           try {
             if (!PCWR.bridge.regionOpen(z.region)) continue;
             const place = PCWR.bridge.t(z.zone || '') || '';
-            const regLabel = PCWR.bridge.regionName(z.region);
-            const where = place ? `${regLabel} · ${place}` : regLabel;
+            const where = PCWR.place.formatWhere({
+              reg: z.region,
+              gym: place,
+            });
 
             // Still to catch (roamers are elite-only once caught elsewhere).
             if (!z.roam) {
@@ -187,7 +189,7 @@
         boss: null,
         team: null,
         title: label,
-        subtitle: `剧情 · ${PCWR.bridge.regionName(reg)}`,
+        subtitle: PCWR.place.formatWhere({ ch, reg }),
         here: (adv.chapter | 0) === ch,
       });
     }
@@ -213,8 +215,12 @@
           reg: r.key,
           tier,
           team: `league:${r.key}`,
-          title: `${PCWR.bridge.regionName(r.key)}精英联盟 ${roman}`,
-          subtitle: `精英 ${roman} · 下一档`,
+          title: `${PCWR.bridge.regionName(r.key)} · 宝可梦联盟 · 精英 ${roman}`,
+          subtitle: PCWR.place.formatWhere({
+            reg: r.key,
+            gym: '宝可梦联盟',
+            extra: [`精英 ${roman}`, '下一档'],
+          }),
         });
       } catch {}
     }
@@ -308,12 +314,19 @@
                 drawn,
                 done,
                 offers,
-                title: `${PCWR.bridge.regionName(reg)}团体战`,
-                subtitle: done
-                  ? `已捕获 · ${PCWR.bridge.monName(form ?? boss)}`
-                  : !drawn
-                    ? `等待同伴 · ${PCWR.bridge.monName(form ?? boss)}`
-                    : PCWR.bridge.monName(form ?? boss),
+                title: `${PCWR.bridge.regionName(reg)} · 团体战`,
+                subtitle: PCWR.place.formatWhere({
+                  reg,
+                  gym: '团体战',
+                  extra: [
+                    done
+                      ? '已捕获'
+                      : !drawn
+                        ? '等待同伴'
+                        : '',
+                    PCWR.bridge.monName(form ?? boss),
+                  ],
+                }),
                 foe: form ?? boss,
               };
             })
@@ -363,6 +376,12 @@
         }
         const chName = r.chapter ? PCWR.bridge.t(r.chapter) || r.chapter : '';
         const whenLab = WHEN[r.when] || r.when || '';
+        const where = PCWR.place.formatWhere({
+          ch: Number.isInteger(ch) && ch >= 0 ? ch : undefined,
+          reg: r.reg,
+          gym: chName,
+          extra: [whenLab, left ? `剩余 ${left}` : ''],
+        });
         out.push({
           kind: 'mega',
           key: `mega:${r.key}:${until || 'now'}`,
@@ -374,9 +393,7 @@
           when: r.when || null,
           until: until || 0,
           title: `超级团体战 · ${PCWR.bridge.monName(foe.id || r.mega)}`,
-          subtitle: [chName, whenLab, left ? `剩余 ${left}` : '']
-            .filter(Boolean)
-            .join(' · '),
+          subtitle: where,
         });
       }
     } catch {
@@ -419,10 +436,14 @@
         left,
         used: today ? Object.keys(wb.used || {}) : [],
         title: '世界首领 · 阿尔宙斯',
-        subtitle:
-          st.phase === 'shield'
-            ? `${phaseLabel} · 今日剩余 ${left} 次`
-            : `${phaseLabel}阶段 · 先击倒再 1% 球`,
+        subtitle: PCWR.place.formatWhere({
+          reg: C.UNLOCK || 'sinnoh',
+          gym: '阿尔宙斯',
+          extra:
+            st.phase === 'shield'
+              ? [phaseLabel, `今日剩余 ${left} 次`]
+              : [phaseLabel, '先击倒再 1% 球'],
+        }),
         foe: C.ID || 493,
       },
     ];

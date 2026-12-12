@@ -30,11 +30,11 @@
    */
   const GEM_HINTS = {
     tyranitarite:
-      '野外：任意地点打赢幼基拉斯/沙基拉斯/班基拉斯都计次（无固定道路）。主线一次性：卡洛斯 · 冠军之路顶峰击败狂暴 Mega 班基拉斯可拿普通石。',
+      '野外：任意地点打赢幼基拉斯/沙基拉斯/班基拉斯都计次（无固定道路）。主线一次性：卡洛斯 · 冠军之路 · 顶峰击败狂暴 Mega 班基拉斯可拿普通石。',
     houndoominite:
       '夜间 · 任意地点打赢戴鲁比/黑鲁加都计次（无固定道路）',
     mawilite:
-      '野外：任意地点打赢大嘴娃都计次（无固定道路）。主线一次性：卡洛斯 · 连接洞窟深处击败狂暴 Mega 大嘴娃可拿普通石。',
+      '野外：任意地点打赢大嘴娃都计次（无固定道路）。主线一次性：卡洛斯 · 连接洞窟 · 深处击败狂暴 Mega 大嘴娃可拿普通石。',
   };
 
   const WHEN_LABEL = {
@@ -251,12 +251,7 @@
         indoor,
         phaseKey,
         phaseLabel: whenLabel(phaseKey) || (indoor ? '室内' : ''),
-        hereLabel: node?.name
-          ? formatPlaces(
-              [`${reg ? `${reg}:` : ''}${node.name}`],
-              reg || null,
-            )[0] || node.name
-          : '',
+        hereLabel: PCWR.place.liveWhere?.() || '',
       };
     } catch {
       return {
@@ -464,7 +459,7 @@
     if (kind === 'single') {
       const names = famNames(definition.fam);
       if (definition.when) bits.push(whenLabel(definition.when));
-      bits.push('在指定地点');
+      bits.push(placeList(definition.at).length ? '在指定地点' : '任意地点');
       if (names.length) bits.push(`打赢 ${names.join('/')}`);
       bits.push('抓不抓都算 1 次有效');
       return bits.join(' · ');
@@ -543,44 +538,36 @@
 
   function placeLabel(parsed, fallbackReg) {
     const hint = lookupFind(parsed, fallbackReg);
-    if (hint?.chapter || hint?.spot || hint?.area) {
-      const bits = [];
-      if (hint.chapter) bits.push(hint.chapter);
-      const spot = hint.spot || hint.area || '';
-      if (spot && spot !== hint.chapter) bits.push(spot);
-      let text = bits.join(' · ') || spot || hint.chapter;
-      if (hint.road) text += `（${hint.road}）`;
-      return text;
-    }
-    let name = PCWR.bridge.t(parsed.place);
-    if (!name || name === parsed.place) name = parsed.place;
-    if (/^Route\s+/i.test(name)) name = name.replace(/^Route\s+/i, '') + '号道路';
-    else if (/^Routes\s+/i.test(name)) name = name.replace(/^Routes\s+/i, '') + '号道路';
-    return name;
+    const reg = parsed.reg || hint?.reg || fallbackReg || '';
+    const ch = PCWR.place.resolveCh?.(reg, parsed.place);
+    const gym = hint?.chapter || (ch != null ? PCWR.place.anchorOf(ch) : '');
+    const spot = hint?.spot || hint?.area || '';
+    const road = hint?.road
+      ? hint.road
+      : parsed.place
+        ? PCWR.place.zhName(parsed.place, ch)
+        : '';
+    const extra = [];
+    if (spot && spot !== gym) extra.push(spot);
+    if (road && road !== spot && road !== gym) extra.push(road);
+    return PCWR.place.formatWhere({
+      ch,
+      reg,
+      gym,
+      extra,
+    });
   }
 
-  /** 「丰缘 · 拳头徽章 · 石之洞窟」— 侧栏章节名优先，地区只写一次 */
+  /** 「关都 · 蓝色徽章 · 3号道路」— 地图 · 道馆 · 其余 */
   function formatPlaces(at, fallbackReg) {
     const parsed = placeList(at).map(parsePlaceKey).filter(Boolean);
     if (!parsed.length) return [];
-    const groups = [];
-    const order = [];
+    const out = [];
     for (const p of parsed) {
-      const hint = lookupFind(p, fallbackReg);
-      const reg = p.reg || hint?.reg || fallbackReg || '';
-      if (!order.includes(reg)) {
-        order.push(reg);
-        groups.push({ reg, labels: [] });
-      }
-      const g = groups.find((x) => x.reg === reg);
       const label = placeLabel(p, fallbackReg);
-      if (label && !g.labels.includes(label)) g.labels.push(label);
+      if (label && !out.includes(label)) out.push(label);
     }
-    return groups.map((g) => {
-      const regName = g.reg ? PCWR.bridge.regionName(g.reg) : '';
-      const body = g.labels.join(' · ');
-      return regName ? `${regName} · ${body}` : body;
-    });
+    return out;
   }
 
   function found(S, key, shiny) {
@@ -612,6 +599,83 @@
       return !!N.Game.regionDone?.('kalos');
     } catch {
       return false;
+    }
+  }
+
+  function grindSpotMatchesAt(spot, at) {
+    const list = placeList(at);
+    if (!list.length) return true;
+    return list.some((raw) => {
+      const p = parsePlaceKey(raw);
+      const name = p?.place || String(raw);
+      if (spot.routeKey !== name && spot.route !== name) return false;
+      if (p?.reg && spot.reg && p.reg !== spot.reg) return false;
+      return true;
+    });
+  }
+
+  function pickBestGrind(rows) {
+    const ranked = rows
+      .filter((s) => Number.isFinite(s.score))
+      .sort(
+        (a, b) =>
+          (a.lock ? 1 : 0) - (b.lock ? 1 : 0) ||
+          a.score - b.score ||
+          (a.remaining ?? 1e9) - (b.remaining ?? 1e9),
+      );
+    const best = ranked[0];
+    if (!best) return null;
+    const fewest = [...ranked]
+      .filter((s) => !s.lock && s.remaining != null)
+      .sort((a, b) => a.remaining - b.remaining)[0];
+    const lv = best.poolLv ? Math.round(best.poolLv) : null;
+    let why = best.lock
+      ? '未解锁里按场次×路上均等级估算最快'
+      : '按场次×路上均等级估算耗时最短（场次少≠每场打得快）';
+    if (
+      !best.lock &&
+      fewest &&
+      fewest !== best &&
+      fewest.remaining != null &&
+      best.remaining != null &&
+      fewest.remaining < best.remaining
+    ) {
+      why = `场次比「${fewest.place || fewest.route}」多，但路上均Lv更低，综合更快`;
+    } else if (lv) {
+      why = `约 ${best.remaining ?? '?'} 场 × 路上均 Lv.${lv}，综合最快`;
+    }
+    return { ...best, why };
+  }
+
+  /** Wilds-until-N family KOs on story routes. need = gem next.remaining. */
+  function grindSpotsForDrop(S, definition, next, complete) {
+    if (complete || !next?.remaining || !definition.fam?.length) {
+      return { rows: [], best: null };
+    }
+    const at = placeList(definition.at);
+    try {
+      const res = PCWR.predictCapture?.predictFamGrind?.(
+        definition.fam,
+        next.remaining,
+        { state: S, limit: at.length ? 12 : 8, at: at.length ? at : null },
+      );
+      const rows = (res?.spots || [])
+        .filter((s) => grindSpotMatchesAt(s, definition.at))
+        .sort(
+          (a, b) =>
+            (a.lock ? 1 : 0) - (b.lock ? 1 : 0) ||
+            (a.score ?? 1e18) - (b.score ?? 1e18),
+        )
+        .slice(0, at.length ? 6 : 4);
+      const best = pickBestGrind(rows);
+      if (best) {
+        rows.forEach((s) => {
+          s.best = s.ch === best.ch && s.routeKey === best.routeKey;
+        });
+      }
+      return { rows, best };
+    } catch {
+      return { rows: [], best: null };
     }
   }
 
@@ -673,6 +737,7 @@
         reg: definition.reg,
         live,
       });
+      const grind = grindSpotsForDrop(S, definition, next, complete);
       return {
         key: String(key),
         name: gems.map(gemName).join(' / '),
@@ -689,6 +754,8 @@
         rules: dropRules(definition, 'single'),
         farm,
         shinyOnly: false,
+        grind: grind.rows,
+        grindBest: grind.best,
         ...own,
         complete,
       };
@@ -811,13 +878,12 @@
     });
     const ownedNormal = bagCount(S, false);
     const ownedShiny = bagCount(S, true);
-    const hereBits = [];
-    if (live.phaseLabel) hereBits.push(live.phaseLabel);
-    if (live.indoor) hereBits.push('室内');
-    if (live.hereLabel) hereBits.push(live.hereLabel);
-    const hereNote = hereBits.length
-      ? `当前：${hereBits.join(' · ')}。`
-      : '';
+    const hereBits = [
+      live.hereLabel,
+      live.indoor ? '室内' : '',
+      live.phaseLabel,
+    ].filter(Boolean);
+    const hereNote = hereBits.length ? `当前：${hereBits.join(' · ')}。` : '';
     return {
       status: 'ready',
       unlocked,

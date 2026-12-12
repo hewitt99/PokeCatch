@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PokeCatch 助手",
-  "version": "1.7.29",
-  "description": "Poke'Catch 只读助手：胜率/练级、闪光、超级石、捕捉、化石、全收集与闪光记录。",
+  "version": "1.7.37",
+  "description": "Poke'Catch 只读助手：胜率/练级、闪光、超级石、化石与全收集。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -34,6 +34,7 @@
       "js": [
         "src/chance.js",
         "src/bridge.js",
+        "src/place.js",
         "src/team.js",
         "src/fights.js",
         "src/sim.js",
@@ -47,7 +48,6 @@
         "src/predict/mega-stones.js",
         "src/predict/capture.js",
         "src/predict/fossils.js",
-        "src/predict/journal.js",
         "src/ui-predict.js",
         "src/ui.js",
         "content/boot.js"
