@@ -3,14 +3,17 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const BT_GYMS = 3;
-  /** Deep-search at most this many fights (high-cap first) so all regions stay fast. */
-  const TRAIN_FIGHT_TOP = 8;
+  /** Deep-search this many fights (high foe-lv first). No wall-clock cap. */
+  const TRAIN_FIGHT_TOP = 24;
+  /** Best wild chapters kept per open region (besides that region's champion). */
+  const WILDS_PER_REG = 2;
   const WIN_THRESHOLD = 0.85;
-  const SCREEN = 4;
-  const CONFIRM = 12;
-  const FINAL = 24;
-  const CAP_MS = 25000;
-  const CAND_TOP = 12;
+  /** Below this, a chapter is not a grind spot if any stabler option exists. */
+  const WIN_FLOOR = 0.5;
+  const SCREEN = 8;
+  const FINAL = 36;
+  const CAND_TOP = 20;
+  const XP_SAMPLES = 16;
 
   let trainJob = null;
 
@@ -58,6 +61,9 @@
   /** Human label: place (+ gym leader / champion), never "Ch.83". */
   function chapterName(ch, f) {
     const place = storyPlace(ch);
+    if (f?.routeGrind) {
+      return PCWR.place.formatWhere({ ch }) || place || `第 ${ch} 关`;
+    }
     let who = '';
     try {
       const gym = f?.gym || PCWR.fights.gymOf(ch);
@@ -81,9 +87,61 @@
 
   /** Action after 地图 · 道馆 (hint only). */
   function chapterHint(f) {
+    if (f.routeGrind) return '刷这条路上的野外';
     if (f.here || f.next === false) return '就打你现在停的这一关';
     if (f.replay) return '已通关可重打';
     return '推进路线上的下一关';
+  }
+
+  function poolAvgLv(pool) {
+    let tw = 0;
+    let acc = 0;
+    for (const e of pool || []) {
+      const w = +e.w;
+      const p = +e.pct;
+      const wt = w > 0 ? w : p > 0 ? p : 0;
+      if (!(wt > 0)) continue;
+      const lo = +e.min || 1;
+      const hi = Math.max(lo, +e.max || lo);
+      acc += wt * ((lo + hi) / 2);
+      tw += wt;
+    }
+    return tw > 0 ? acc / tw : 0;
+  }
+
+  /** Highest wild-pool average level on this chapter's routes. */
+  function chapterWildLv(ch) {
+    const N = PCWR.bridge.ns();
+    const ST = N.STORY;
+    const Adv = N.Adventure;
+    const chObj = ST?.CHAPTERS?.[ch];
+    if (!chObj || !Adv?.zonePool) return 0;
+    const steps = (chObj.steps || []).filter((s) => s && s.kind === 'route');
+    let best = 0;
+    steps.forEach((step, i) => {
+      if (step.wild === 0) return;
+      if (!(step.areas?.length || step.species?.length || step.habitat)) return;
+      let band = step.lv;
+      try {
+        if (!band && typeof ST.routeBand === 'function') {
+          band = ST.routeBand(ch, i, steps.length);
+        }
+      } catch {}
+      const node = { ...step, lv: band || step.lv };
+      let pool;
+      try {
+        pool = Adv.zonePool(node, ch, true, null, true) || [];
+      } catch {
+        return;
+      }
+      const avg = poolAvgLv(pool);
+      if (avg > best) best = avg;
+    });
+    return best;
+  }
+
+  function foeScore(f) {
+    return Math.max(+f.foeLv || 0, +f.wildLv || 0, +f.cap || 0);
   }
 
   function regionDone(reg) {
@@ -95,8 +153,9 @@
   }
 
   /**
-   * Grind candidates across every open region (含卡洛斯等已解锁地区),
-   * not only the current story frontier.
+   * Grind candidates: each open region's champion (or best gym) plus
+   * highest-level wild chapters (巨人洞窟 / 卡洛斯路上等).
+   * Cleared regions replay a single chapter, not the whole league path.
    */
   function listGymFights() {
     const adv = PCWR.bridge.adv();
@@ -115,23 +174,36 @@
       }
     };
     const add = (ch, flags = {}) => {
+      if (!Number.isInteger(+ch) || ch < 0 || ch > top) return false;
       const gym = gymOf(ch);
       const boss = gym ? null : bossOf(ch);
-      if (!gym && !boss) return false;
-      const key = `gym:${ch}`;
+      const wildLv =
+        flags.wildLv != null ? +flags.wildLv : chapterWildLv(ch);
+      const routeGrind = !gym && !boss && wildLv > 0;
+      if (!gym && !boss && !(wildLv > 0)) return false;
+      const L = league(ch);
+      const replay = !!flags.replay;
+      const from =
+        routeGrind || replay || !L?.length ? ch : L[0];
+      const cap = Math.max(gymCap(ch), Math.ceil(wildLv) || 0);
+      const foeLv = Math.max(wildLv, gym || boss ? gymCap(ch) : 0);
+      const key = routeGrind ? `route:${ch}` : `gym:${ch}`;
       const prev = byKey.get(key);
       const row = {
         kind: 'gym',
         key,
         ch,
-        from: league(ch)?.[0] ?? ch,
+        from,
         reg: PCWR.bridge.regionOfCh(ch),
         gym,
-        boss,
+        boss: routeGrind ? null : boss,
+        routeGrind,
+        wildLv,
+        foeLv,
         here: ch === here || !!flags.here,
         next: flags.next === true,
-        replay: !!flags.replay,
-        cap: gymCap(ch),
+        replay,
+        cap,
       };
       byKey.set(key, {
         ...(prev || {}),
@@ -140,19 +212,49 @@
         replay: !!(prev?.replay || row.replay),
         next: !!(prev?.next || row.next) && !(prev?.here || row.here),
         cap: Math.max(prev?.cap || 0, row.cap),
+        wildLv: Math.max(prev?.wildLv || 0, row.wildLv),
+        foeLv: Math.max(prev?.foeLv || 0, row.foeLv),
+        from:
+          prev?.replay ||
+          row.replay ||
+          prev?.routeGrind ||
+          row.routeGrind
+            ? ch
+            : Math.min(prev?.from ?? from, from),
       });
       return true;
     };
 
-    // 1) Current chapter (replay while frontier is ahead).
+    const addWilds = (reg, replay, limit) => {
+      const rows = [];
+      for (let ch = 0; ch < CH.length; ch++) {
+        if (PCWR.bridge.regionOfCh(ch) !== reg) continue;
+        if (ch > top) continue;
+        if (gymOf(ch)) continue;
+        const wildLv = chapterWildLv(ch);
+        if (!(wildLv > 0)) continue;
+        rows.push({ ch, wildLv });
+      }
+      rows.sort((a, b) => b.wildLv - a.wildLv);
+      for (const row of rows.slice(0, limit)) {
+        add(row.ch, { replay, next: !replay, wildLv: row.wildLv });
+      }
+    };
+
+    // 1) Current chapter (always a candidate, never the only one).
     if (
       here > 0 &&
       PCWR.bridge.regionOpen(PCWR.bridge.regionOfCh(here))
     ) {
-      add(here, { next: false, here: true });
+      const hereReg = PCWR.bridge.regionOfCh(here);
+      add(here, {
+        next: false,
+        here: true,
+        replay: regionDone(hereReg),
+      });
     }
 
-    // 2) Active frontier: unfinished league, else next few gyms.
+    // 2) Active frontier while the current region is still unfinished.
     const frontierReg = PCWR.bridge.regionOfCh(top);
     let lg =
       frontierReg && PCWR.bridge.regionOpen(frontierReg)
@@ -163,7 +265,7 @@
     } catch {}
     if (lg) {
       for (const ch of lg) add(ch, { next: true });
-    } else {
+    } else if (frontierReg && !regionDone(frontierReg)) {
       for (let ch = top, n = 0; ch < CH.length && n < BT_GYMS; ch++) {
         const r = PCWR.bridge.regionOfCh(ch);
         const badge = gymOf(ch)?.badge;
@@ -173,7 +275,7 @@
       }
     }
 
-    // 3) Every open region: league members (replay if cleared) or best gym.
+    // 3) Every open region: champion (replay one chapter) + top wild maps.
     for (const r of N.STORY.REGIONS || []) {
       const reg = r?.key;
       if (!reg || !PCWR.bridge.regionOpen(reg)) continue;
@@ -188,52 +290,81 @@
         }
       }
       if (leagueChs?.length) {
-        // Prefer champion / last member for XP; keep all members as candidates.
-        for (const ch of leagueChs) {
-          add(ch, { replay: done, next: !done });
+        const champ = leagueChs[leagueChs.length - 1];
+        add(champ, { replay: done, next: !done });
+        if (!done) {
+          for (const ch of leagueChs) add(ch, { next: true });
         }
-        continue;
-      }
-      // No league data: take highest-cap gym in the region.
-      let bestCh = null;
-      let bestCap = -1;
-      for (let ch = 0; ch < CH.length; ch++) {
-        if (PCWR.bridge.regionOfCh(ch) !== reg) continue;
-        if (!gymOf(ch) && !bossOf(ch)) continue;
-        const c = gymCap(ch);
-        if (c > bestCap) {
-          bestCap = c;
-          bestCh = ch;
+      } else {
+        let bestCh = null;
+        let bestCap = -1;
+        for (let ch = 0; ch < CH.length; ch++) {
+          if (PCWR.bridge.regionOfCh(ch) !== reg) continue;
+          if (ch > top) continue;
+          if (!gymOf(ch) && !bossOf(ch)) continue;
+          const c = gymCap(ch);
+          if (c > bestCap) {
+            bestCap = c;
+            bestCh = ch;
+          }
         }
+        if (bestCh != null) add(bestCh, { replay: done, next: !done });
       }
-      if (bestCh != null) add(bestCh, { replay: done, next: !done });
+      addWilds(reg, done, WILDS_PER_REG);
     }
 
     return [...byKey.values()].sort(
       (a, b) =>
-        b.cap - a.cap ||
-        (b.here ? 1 : 0) - (a.here ? 1 : 0) ||
+        foeScore(b) - foeScore(a) ||
+        (b.wildLv || 0) - (a.wildLv || 0) ||
         a.ch - b.ch,
     );
   }
 
-  /** Keep current fight + highest-cap spots for deep search. */
+  /**
+   * Deep-search mix: current chapter, best wilds, one gym per region.
+   * Order by foe/wild level so the time budget hits high-Lv maps first.
+   */
   function pickTrainFights(fights, minLv) {
-    const ok = fights.filter((f) => f.cap >= minLv);
-    if (ok.length <= TRAIN_FIGHT_TOP) return ok;
-    const here = ok.filter((f) => f.here || f.next === false);
-    const rest = ok
-      .filter((f) => !(f.here || f.next === false))
-      .sort((a, b) => b.cap - a.cap || a.ch - b.ch);
+    const ok = fights.filter((f) => foeScore(f) >= minLv);
+    const byScore = (a, b) =>
+      foeScore(b) - foeScore(a) ||
+      (b.wildLv || 0) - (a.wildLv || 0) ||
+      a.ch - b.ch;
+    if (ok.length <= TRAIN_FIGHT_TOP) return ok.slice().sort(byScore);
+
+    const here = ok.filter((f) => f.here);
+    const wilds = ok.filter((f) => f.routeGrind).sort(byScore);
+    const gyms = ok.filter((f) => !f.routeGrind).sort(byScore);
     const out = [];
     const seen = new Set();
-    for (const f of [...here, ...rest]) {
-      if (seen.has(f.key)) continue;
+    const push = (f) => {
+      if (!f || seen.has(f.key) || out.length >= TRAIN_FIGHT_TOP) return;
       seen.add(f.key);
       out.push(f);
-      if (out.length >= TRAIN_FIGHT_TOP) break;
+    };
+
+    here.forEach(push);
+
+    const bestWildByReg = new Map();
+    for (const f of wilds) {
+      if (!bestWildByReg.has(f.reg)) bestWildByReg.set(f.reg, f);
     }
-    return out;
+    const bestGymByReg = new Map();
+    for (const f of gyms) {
+      if (!bestGymByReg.has(f.reg)) bestGymByReg.set(f.reg, f);
+    }
+    const wildReg = [...bestWildByReg.values()].sort(byScore);
+    const gymReg = [...bestGymByReg.values()].sort(byScore);
+    const n = Math.max(wildReg.length, gymReg.length);
+    for (let i = 0; i < n; i++) {
+      if (wildReg[i]) push(wildReg[i]);
+      if (gymReg[i]) push(gymReg[i]);
+    }
+
+    wilds.forEach(push);
+    gyms.forEach(push);
+    return out.sort(byScore);
   }
 
   function xpBetween([lv, xp], m) {
@@ -843,7 +974,7 @@
   }
 
   /** Expected XP / expected steps over attempts (wins + losses). */
-  function sampleXpProfile(f, teamUids, n = 10) {
+  async function sampleXpProfile(f, teamUids, n = XP_SAMPLES) {
     let xpSum = 0;
     let stepSum = 0;
     let wins = 0;
@@ -858,6 +989,7 @@
         xpWin += r.xp;
         winN++;
       }
+      if (i % 4 === 3) await yield0();
     }
     const avgXp = xpSum / n;
     const avgSteps = stepSum / n;
@@ -895,6 +1027,7 @@
     const top = pool.slice(0, CAND_TOP);
     for (const p of top) {
       if (job.stop) throw new Error('stopped');
+      await yield0();
       for (let i = 0; i < team.length; i++) {
         if (traineeUids.includes(team[i])) continue;
         const next = team.map((u, j) => (j === i ? p.uid : u));
@@ -1072,10 +1205,23 @@
     return avgXp / Math.max(1, avgSteps);
   }
 
-  /** Primary: higher XP efficiency; then more trainees; then higher win rate. */
+  function grindViable(row, floor = WIN_FLOOR) {
+    return !!row && row.pct >= floor;
+  }
+
+  /**
+   * Stable clears beat wipe-farming. Among spots you can actually finish,
+   * higher XP/step wins; then more trainees; then higher win rate.
+   */
   function preferTrainRow(a, b) {
     if (!b) return true;
     if (!a) return false;
+    const aOk = grindViable(a);
+    const bOk = grindViable(b);
+    if (aOk !== bOk) return aOk;
+    const aHi = grindViable(a, WIN_THRESHOLD);
+    const bHi = grindViable(b, WIN_THRESHOLD);
+    if (aHi !== bHi) return aHi;
     if (a.xpEff !== b.xpEff) return a.xpEff > b.xpEff;
     if (a.traineeCount !== b.traineeCount) return a.traineeCount > b.traineeCount;
     return a.pct > b.pct;
@@ -1114,25 +1260,57 @@
     }
 
     const maxK = Math.min(5, traineePool.length);
+    const totalSteps = candidates.length * maxK;
     const currentJob = {
       stop: false,
       runs: 0,
-      total: candidates.length * maxK * (SCREEN + CONFIRM + FINAL),
+      total: totalSteps,
       key: '__train__',
     };
     trainJob = currentJob;
     const onProgress = opts.onProgress || (() => {});
-    const t0 = Date.now();
+    const startedAt = Date.now();
+
+    const report = (info) => {
+      const step = Math.max(0, +info.step || 0);
+      const elapsed = Date.now() - startedAt;
+      const etaMs =
+        step > 0 && elapsed > 800
+          ? ((totalSteps - step) * elapsed) / step
+          : null;
+      onProgress({
+        runs: step,
+        total: totalSteps,
+        pct: totalSteps
+          ? Math.min(99, Math.round((step / totalSteps) * 100))
+          : 0,
+        elapsed,
+        etaMs,
+        startedAt,
+        placeN: candidates.length,
+        maxK,
+        ...info,
+        step,
+      });
+    };
 
     try {
       let best = null;
       const byCount = [];
       let step = 0;
-      const totalSteps = candidates.length * maxK;
 
-      for (const f of candidates) {
+      report({
+        step: 0,
+        placeI: 0,
+        k: maxK,
+        phase: '准备',
+        place: `共 ${candidates.length} 张图，每张试带 ${maxK}→1 只`,
+      });
+
+      for (let fi = 0; fi < candidates.length; fi++) {
+        const f = candidates[fi];
         if (currentJob.stop) throw new Error('stopped');
-        if (Date.now() - t0 > CAP_MS) break;
+        await yield0();
         const chapter = {
           fight: f,
           cap: f.cap,
@@ -1141,23 +1319,34 @@
           route: chapterHint(f),
         };
 
-        // Try every k: pick by expected total trainee XP / time (not by win threshold).
         let fightPick = null;
         for (let k = maxK; k >= 1; k--) {
           if (currentJob.stop) throw new Error('stopped');
-          if (Date.now() - t0 > CAP_MS) break;
-          step++;
           const fixed = traineePool.slice(0, k).map((m) => m.uid);
           const trainees = traineePool.slice(0, k);
-          onProgress({
-            runs: currentJob.runs,
-            total: Math.max(currentJob.total, currentJob.runs + FINAL),
-            label: `带${k}只 · ${step}/${totalSteps}`,
+          const baseInfo = {
+            placeI: fi + 1,
+            place: chapter.name,
+            route: chapter.route,
+            k,
+          };
+          report({
+            ...baseInfo,
+            step,
+            phase: '找阵容',
           });
           const team = await searchTeamForChapter(f, fixed, currentJob);
-          if (!team) continue;
+          if (!team) {
+            step++;
+            continue;
+          }
           const pct = team.n ? team.wins / team.n : 0;
-          const profile = sampleXpProfile(chapter.fight, team.uids, 10);
+          report({
+            ...baseInfo,
+            step,
+            phase: '估经验',
+          });
+          const profile = await sampleXpProfile(chapter.fight, team.uids);
           const compare = compareGrindVsCandy(
             trainees,
             chapter,
@@ -1177,6 +1366,12 @@
           };
           if (!byCount[k] || preferTrainRow(row, byCount[k])) byCount[k] = row;
           if (!fightPick || preferTrainRow(row, fightPick)) fightPick = row;
+          step++;
+          report({
+            ...baseInfo,
+            step,
+            phase: step >= totalSteps ? '收尾' : '找阵容',
+          });
         }
         if (fightPick && preferTrainRow(fightPick, best)) best = fightPick;
       }
@@ -1186,27 +1381,34 @@
       }
 
       const full = byCount[maxK];
-      // Keep all if overall XP rate is within ~8% of the best split.
       const keepAll =
         best.traineeCount === maxK ||
-        (full && full.xpEff > 0 && full.xpEff >= best.xpEff * 0.92);
+        (full &&
+          grindViable(full) &&
+          full.xpEff > 0 &&
+          full.xpEff >= best.xpEff * 0.92);
 
       const picked = keepAll && full ? full : best;
       const suggestCount = keepAll ? maxK : picked.traineeCount;
       let countNote;
       if (keepAll) {
-        countNote = `建议全带这 ${maxK} 只：XP/步已接近最优（含翻车局）。`;
+        countNote = `建议全带这 ${maxK} 只：XP/步已接近最优。`;
       } else {
         const ratio =
           full?.xpEff > 0 && picked.xpEff > 0
             ? Math.round((full.xpEff / picked.xpEff) * 100)
             : null;
         countNote =
-          `按 XP/步（含翻车局已打节点的经验与耗时），建议带 ${suggestCount} 只（优先最弱）。` +
+          `按可通关点的 XP/步，建议带 ${suggestCount} 只（优先最弱）。` +
           (ratio != null
             ? `全带 ${maxK} 只效率约是最优的 ${ratio}%。`
-            : `全带 ${maxK} 只更慢。`) +
-          ` 胜率仅参考。`;
+            : `全带 ${maxK} 只更慢或打不过。`);
+      }
+      if (!grindViable(picked)) {
+        countNote +=
+          ` 没有找到胜率≥${Math.round(WIN_FLOOR * 100)}% 的刷点，这是目前最高胜率，挂机容易翻车。`;
+      } else if (picked.pct < WIN_THRESHOLD) {
+        countNote += ` 胜率偏低，挂机可能经常翻车。`;
       }
 
       const note =
