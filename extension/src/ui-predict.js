@@ -335,97 +335,13 @@
     </div>`;
   }
 
-  function fmtPct(p) {
-    if (p == null || !Number.isFinite(+p)) return '—';
-    const n = +p;
-    if (n <= 0) return '0%';
-    return `${(n * 100).toFixed(n < 0.01 ? 2 : 1)}%`;
-  }
-
-  function captureWildHtml(wild) {
-    if (!wild) return '';
-    if (wild.status === 'absent' || (wild.status !== 'ready' && !wild.spots?.length)) {
-      return `<div class="pcwr-pred-card"><b>野外</b>
-        <div class="pcwr-pred-meta">${esc(wild.reason || '图鉴路线里遇不到')}</div>
-      </div>`;
-    }
-    if (wild.status !== 'ready') {
-      return `<div class="pcwr-pred-card"><b>野外</b>
-        <div class="pcwr-pred-meta">${esc(wild.reason || '暂时算不出')}</div></div>`;
-    }
-    const cards = (wild.spots || [])
-      .map(
-        (s) =>
-          `<div class="pcwr-pred-card${s.lock ? ' pcwr-dim' : ''}"><b>野外</b>
-            <div class="pcwr-pred-meta">${esc(s.line || '')}${
-              s.lock ? ' · 未解锁' : ''
-            }</div>
-          </div>`,
-      )
-      .join('');
-    return (
-      cards +
-      (wild.note
-        ? `<div class="pcwr-row pcwr-dim">${esc(wild.note)}</div>`
-        : '')
-    );
-  }
-
-  function captureTabHtml() {
-    const q = state.captureQuery || '';
-    const res = PCWR.predictCapture?.predictCapture?.();
-    const hits = q ? PCWR.predictCapture?.searchDex?.(q, 20) || [] : [];
-    const target = res?.target;
-    const wild = res?.wild;
-    let body = `<div class="pcwr-predict">
-      ${predictRefreshBar(
-        target || res?.targetId
-          ? `<button type="button" data-set-target="">清除目标</button>`
-          : '',
-      )}
-      <div class="pcwr-pred-h">搜索目标：按地图 · 道馆 · 路线列出野外还要约多少场。</div>
-      <input type="search" data-act="capture-query" placeholder="输入中文名或编号" value="${esc(q)}" autocomplete="off" />`;
-    if (hits.length) {
-      body += `<div class="pcwr-dex-hits">${hits
-        .map(
-          (h) =>
-            `<button type="button" class="pcwr-dex-hit${res?.targetId === h.id ? ' on' : ''}" data-dex="${h.id}">
-              <img src="${esc(h.sprite)}" alt="" /><span>${esc(h.name)}（${h.id}）· 捕获值 ${h.captureRate ?? '—'}</span>
-            </button>`,
-        )
-        .join('')}</div>`;
-    }
-    if (res?.targetId) {
-      body += `<div class="pcwr-pred-h">野外（按章节）</div>`;
-      body += captureWildHtml(wild);
-      body += `<div class="pcwr-pred-h">闪光场抓住率（参考）</div>`;
-      if (target?.remaining != null) {
-        body += `<div class="pcwr-pred-card"><b>目标：${esc(target.name)}</b>
-          <div class="pcwr-pred-meta">按大约 ${target.remaining} 场后的那只闪光来算 · 不吃果时抓住率约 ${fmtPct(target.baseP)}</div></div>`;
-        body += (target.scenarios || [])
-          .map(
-            (s) =>
-              `<div class="pcwr-pred-card"><b>${esc(s.label)}</b>
-                <div class="pcwr-pred-meta">抓住率约 ${fmtPct(s.probability)} · ${
-                  s.success == null ? '还不能判定' : s.success ? '这次球会成功' : '这次球会失败'
-                }</div></div>`,
-          )
-          .join('');
-      } else {
-        body += `<div class="pcwr-row pcwr-dim">暂时算不到下一只闪光场，普通遭遇仍可用。</div>`;
-      }
-    }
-    body += `</div>`;
-    return body;
-  }
-
   function helpHtml() {
     return `<div class="pcwr-predict pcwr-help">
       <div class="pcwr-pred-h">只读：在本地副本上算，不改队伍、不写存档。推荐请到游戏里手动换上。</div>
       <div class="pcwr-pred-card"><b>这场怎么打</b>
         <div class="pcwr-pred-meta">传说 / 联盟 / 活动。活动里：天气窗超级团体战 → 世界首领 → 今日团体战。掉落在「超级石」，胜率在「活动」。点「计算胜率」用当前队（60 局抽样会抖）。「找阵容」不得弱于当前队。「目标」是假想满级档，可能低于一键优化。</div></div>
       <div class="pcwr-pred-card"><b>去哪练</b>
-        <div class="pcwr-pred-meta">练级：按当前 6 人队估 XP/步，并结合升级果拐点。结果按队伍指纹缓存，点「重算练级」刷新。</div></div>
+        <div class="pcwr-pred-meta">练级：各已开地区取冠军关与最高野外，不限时跑完再按 XP/步比较。打不过的关（胜率过低）不会当推荐。通关后只重打单关。点「重算练级」刷新。</div></div>
       <div class="pcwr-pred-card"><b>下一闪 / 下一石</b>
         <div class="pcwr-pred-meta">闪光含野外与化石。超级石分野外与超级团体战；时段未到会显示大约几小时后。无固定道路的石（如班基拉斯）任意处打赢目标精灵即计次。</div></div>
       <div class="pcwr-pred-card"><b>图鉴</b>
@@ -439,14 +355,12 @@
       const run = () => {
         if (tab === 'shiny' || tab === 'fossils') return shinyTabHtml();
         if (tab === 'stones') return stonesTabHtml();
-        if (tab === 'capture') return captureTabHtml();
         if (tab === 'dex') return dexTabHtml();
         return '';
       };
       if (
         tab === 'dex' ||
         tab === 'stones' ||
-        tab === 'capture' ||
         !PCWR.cache?.memoPredict
       ) {
         return run();

@@ -1,109 +1,6 @@
 (function () {
   'use strict';
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
-  const BERRIES = [
-    { key: 'none', label: '无果', multiplier: 1 },
-    { key: 'razz-berry', label: '蔓莓果', multiplier: 1.25 },
-    { key: 'golden-razz-berry', label: '金色蔓莓果', multiplier: 1.5 },
-  ];
-  const TARGET_KEY = 'pcwr-predict-targetSpeciesId';
-
-  function catchRolls(S, index) {
-    const rng = PCWR.predictRng;
-    return Array.from({ length: 4 }, (_, draw) =>
-      rng.fixedRoll(S, 'wildcatch', index, draw),
-    );
-  }
-
-  function catches(rolls, probability) {
-    const shake = Math.pow(probability, 0.25);
-    return rolls.every((roll) => roll < shake);
-  }
-
-  function speciesCaptureProbability(id) {
-    const N = PCWR.bridge.ns();
-    const d = N.Game.DEX?.[id];
-    if (!d) return null;
-    if (d.legendary || d.mythical) return Math.min(0.6, 3 / 255);
-    const rate = +d.captureRate;
-    if (!Number.isFinite(rate)) return null;
-    return Math.min(0.6, (rate * 0.6) / 255);
-  }
-
-  function captureThresholds(S, index) {
-    const rolls = catchRolls(S, index);
-    const rollThreshold = Math.max(...rolls) ** 4;
-    return BERRIES.map((berry) => {
-      const baseThreshold = rollThreshold / berry.multiplier;
-      const possible = catches(rolls, 0.6 * berry.multiplier);
-      let minimumRate = possible
-        ? Math.floor((baseThreshold * 255) / 0.6) + 1
-        : null;
-      if (possible) {
-        while (
-          minimumRate > 1 &&
-          catches(rolls, ((0.6 * (minimumRate - 1)) / 255) * berry.multiplier)
-        )
-          minimumRate--;
-        while (
-          minimumRate <= 255 &&
-          !catches(rolls, ((0.6 * minimumRate) / 255) * berry.multiplier)
-        )
-          minimumRate++;
-      }
-      return { ...berry, baseThreshold, minimumRate, possible };
-    });
-  }
-
-  function getTargetId() {
-    try {
-      const v = localStorage.getItem(TARGET_KEY);
-      return v ? +v : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function setTargetId(id) {
-    try {
-      if (id == null) localStorage.removeItem(TARGET_KEY);
-      else localStorage.setItem(TARGET_KEY, String(id));
-    } catch {}
-  }
-
-  function searchDex(query, limit = 40) {
-    const N = PCWR.bridge.ns();
-    const q = String(query || '')
-      .trim()
-      .toLowerCase();
-    if (!q) return [];
-    const out = [];
-    const DEX = N.Game.DEX || {};
-    for (const id of Object.keys(DEX)) {
-      const n = +id;
-      if (!Number.isFinite(n) || n <= 0) continue;
-      const d = DEX[n];
-      if (!d || d.mega) continue;
-      const name = PCWR.bridge.monName(n);
-      if (
-        String(n) === q ||
-        name.toLowerCase().includes(q) ||
-        String(d.name || '')
-          .toLowerCase()
-          .includes(q)
-      ) {
-        out.push({
-          id: n,
-          name,
-          captureRate: d.captureRate,
-          baseP: speciesCaptureProbability(n),
-          sprite: PCWR.bridge.spriteUrl(n, false),
-        });
-        if (out.length >= limit) break;
-      }
-    }
-    return out;
-  }
 
   const WILD_SCAN = 24000;
   const SPOT_LIMIT = 16;
@@ -229,10 +126,6 @@
     };
   }
 
-  function poolHitsTarget(pool, targetId, chapter) {
-    return poolHitsFam(pool, new Set([+targetId]), chapter);
-  }
-
   function routeBand(ST, ch, index, n) {
     try {
       if (typeof ST.routeBand === 'function') return ST.routeBand(ch, index, n);
@@ -313,10 +206,6 @@
     return spots.slice(0, limit);
   }
 
-  function listWildSpots(targetId) {
-    return listFamSpots([+targetId], SPOT_LIMIT);
-  }
-
   function remainingFamAtPool(S, pool, famSet, chapter, cursor, need) {
     const want = Math.max(1, need | 0);
     let got = 0;
@@ -339,22 +228,6 @@
       if (got >= want) return last;
     }
     return last;
-  }
-
-  function remainingAtPool(S, pool, targetId, chapter, cursor) {
-    for (let index = cursor; index < cursor + WILD_SCAN; index++) {
-      const rng = wildspRng(S, index);
-      const hit = pickWildEntry(pool, rng);
-      if (!hit) continue;
-      if (!stageIds(hit.id, hit.level, chapter).includes(+targetId)) continue;
-      return {
-        remaining: index - cursor + 1,
-        level: hit.level,
-        baseId: hit.id,
-        exact: hit.id === +targetId,
-      };
-    }
-    return null;
   }
 
   function spotLine(s, remainTxt) {
@@ -438,122 +311,7 @@
     return { status: 'ready', cursor, need: want, spots: rows };
   }
 
-  /**
-   * Next ordinary wild of targetId, per story chapter/route (Pokédex map).
-   * Remaining uses the shared wildN stream: grind that route only.
-   */
-  function predictWildEncounter(targetId, opts = {}) {
-    const id = +targetId;
-    if (!Number.isFinite(id) || id <= 0) {
-      return { status: 'none', reason: '未选目标' };
-    }
-    const S = opts.state || PCWR.predictRng.saveState();
-    if (!S) return { status: 'unknown', reason: '无存档' };
-    const spots = listWildSpots(id);
-    if (!spots.length) {
-      return {
-        status: 'absent',
-        reason: '图鉴路线里没有它的野外遭遇（蛋/礼物/传说区另算）',
-        spots: [],
-      };
-    }
-    const cursor = PCWR.predictRng.wildCursor(S);
-    const rows = spots.map((s) => {
-      const next = remainingAtPool(S, s.pool, id, s.ch, cursor);
-      const remain =
-        next?.remaining != null ? `差 ${next.remaining} 次` : '暂未扫到下一场';
-      const line = spotLine(s, remain);
-      return {
-        ch: s.ch,
-        reg: s.reg,
-        regName: s.regName,
-        chapter: s.chapter,
-        chapterKind: s.chapterKind,
-        route: s.route,
-        lock: s.lock,
-        pct: s.pct,
-        min: s.min,
-        max: s.max,
-        remaining: next?.remaining ?? null,
-        exact: next?.exact ?? null,
-        line,
-      };
-    });
-    rows.sort(
-      (a, b) =>
-        (a.lock ? 1 : 0) - (b.lock ? 1 : 0) ||
-        (a.remaining ?? 1e9) - (b.remaining ?? 1e9) ||
-        b.pct - a.pct,
-    );
-    return {
-      status: 'ready',
-      id,
-      name: PCWR.bridge.monName(id),
-      cursor,
-      spots: rows,
-      note: '按图鉴章节/路线（不是当前战斗格）。差几次=只在该路线刷野外时还要约多少场。',
-    };
-  }
-
-  function predictCapture(opts = {}) {
-    const S = opts.state || PCWR.predictRng.saveState();
-    const targetId = opts.targetId != null ? +opts.targetId : getTargetId();
-    const shiny = PCWR.predictShiny.predictShiny({ state: S });
-    const next = shiny.nextNatural || shiny.nextBoosted;
-    const wild = targetId ? predictWildEncounter(targetId, { state: S }) : null;
-    let target = null;
-    if (targetId && next) {
-      const baseP = speciesCaptureProbability(targetId);
-      const thresholds = captureThresholds(S, next.index);
-      const rolls = catchRolls(S, next.index);
-      target = {
-        id: targetId,
-        name: PCWR.bridge.monName(targetId),
-        sprite: PCWR.bridge.spriteUrl(targetId, false),
-        baseP,
-        shinyIndex: next.index,
-        remaining: next.remaining,
-        scenarios: BERRIES.map((berry) => {
-          const probability = baseP != null ? baseP * berry.multiplier : null;
-          return {
-            ...berry,
-            probability,
-            success:
-              probability != null ? catches(rolls, probability) : null,
-            threshold: thresholds.find((t) => t.key === berry.key),
-          };
-        }),
-      };
-    } else if (targetId) {
-      target = {
-        id: targetId,
-        name: PCWR.bridge.monName(targetId),
-        sprite: PCWR.bridge.spriteUrl(targetId, false),
-        baseP: speciesCaptureProbability(targetId),
-        shinyIndex: null,
-        remaining: null,
-        scenarios: [],
-      };
-    }
-    return {
-      status: shiny.status === 'ready' || wild?.status === 'ready' ? 'ready' : shiny.status,
-      shiny,
-      wild,
-      targetId,
-      target,
-      berries: BERRIES,
-      reason: shiny.reason,
-    };
-  }
-
   PCWR.predictCapture = {
-    BERRIES,
-    getTargetId,
-    setTargetId,
-    searchDex,
-    predictCapture,
-    predictWildEncounter,
     predictFamGrind,
-    speciesCaptureProbability,
   };
 })();

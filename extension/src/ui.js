@@ -3,7 +3,7 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const PANEL_GEO_KEY = 'pcwr-panel-geo';
-  const PREDICT_TABS = new Set(['shiny', 'stones', 'capture', 'dex']);
+  const PREDICT_TABS = new Set(['shiny', 'stones', 'dex']);
 
   const state = {
     open: false,
@@ -26,8 +26,6 @@
     dexOpen: {},
     /** 超级石子页：field | raid */
     stonePane: 'field',
-    /** 捕捉搜索框 */
-    captureQuery: '',
     help: false,
   };
 
@@ -240,12 +238,77 @@
     return total ? `${label}模拟中 ${runs}/${total}` : '模拟中…';
   }
 
+  function fmtClock(ms) {
+    const s = Math.max(0, Math.round((+ms || 0) / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    if (m >= 60) {
+      const h = Math.floor(m / 60);
+      return `${h} 小时 ${m % 60} 分`;
+    }
+    if (m > 0) return r ? `${m} 分 ${r} 秒` : `${m} 分`;
+    return `${s} 秒`;
+  }
+
+  function trainProgHtml(p) {
+    const total = Math.max(0, +p?.total || 0);
+    const step = Math.max(0, +p?.step || +p?.runs || 0);
+    const pct = total
+      ? Math.min(99, Math.round((step / total) * 100))
+      : Math.min(99, +p?.pct || 0);
+    const placeN = Math.max(0, +p?.placeN || 0);
+    const placeI = Math.max(0, +p?.placeI || 0);
+    const place = p?.place || '';
+    const phase = p?.phase || '比较中';
+    const k = +p?.k || 0;
+    const maxK = +p?.maxK || 0;
+    const mapLine =
+      placeI > 0 && placeN
+        ? `第 ${placeI}/${placeN} 张`
+        : placeN
+          ? `共 ${placeN} 张图`
+          : '';
+    const kLine =
+      k > 0 && maxK > 0 ? `带 ${k}/${maxK} 只` : k > 0 ? `带 ${k} 只` : '';
+    const eta =
+      p?.etaMs > 800
+        ? `大约还要 ${fmtClock(p.etaMs)}`
+        : step <= 0
+          ? '先跑完第一档再估剩余时间'
+          : '正在估剩余时间';
+    const used = p?.elapsed > 400 ? `已用 ${fmtClock(p.elapsed)}` : '';
+    return `<div class="pcwr-train-prog" data-prog="__train__">
+      <div class="pcwr-train-prog-h">全图比较 · 不限时</div>
+      <div class="pcwr-train-prog-now">${esc(
+        [mapLine, place].filter(Boolean).join(' · ') || '准备全图比较',
+      )}</div>
+      <div class="pcwr-train-prog-meta">${esc(
+        [phase, kLine, total ? `档位 ${step}/${total}` : '']
+          .filter(Boolean)
+          .join(' · '),
+      )}</div>
+      <div class="pcwr-train-prog-eta">${esc(
+        [used, eta].filter(Boolean).join(' · '),
+      )}</div>
+      <div class="pcwr-train-prog-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+        <i style="width:${pct}%"></i>
+      </div>
+      <div class="pcwr-train-prog-foot">进度 ${pct}% · 可点停止</div>
+    </div>`;
+  }
+
   function updateProgressRow() {
     const p = state.progress;
     if (!p?.key) return;
     const el = document.querySelector(`[data-prog="${CSS.escape(p.key)}"]`);
-    if (el) el.textContent = progText(p);
     if (p.key === '__train__') {
+      const host =
+        el || document.querySelector('.pcwr-train [data-prog="__train__"]');
+      if (host) {
+        const wrap = document.createElement('div');
+        wrap.innerHTML = trainProgHtml(p);
+        host.replaceWith(wrap.firstElementChild);
+      }
       const train = document.querySelector('.pcwr-train-actions');
       if (train) {
         const stopBtn = train.querySelector('[data-act="stop"]');
@@ -261,6 +324,7 @@
       }
       return;
     }
+    if (el) el.textContent = progText(p);
     const card = document.querySelector(`.pcwr-fight[data-key="${CSS.escape(p.key)}"]`);
     if (!card) return;
     const stop = card.querySelector('[data-act="stop"]');
@@ -372,7 +436,6 @@
           <div class="pcwr-tabs predict">
             <button type="button" data-tab="shiny">闪光</button>
             <button type="button" data-tab="stones">超级石</button>
-            <button type="button" data-tab="capture">捕捉</button>
             <button type="button" data-tab="dex">收集</button>
           </div>
         </div>
@@ -391,14 +454,6 @@
     const panel = root.querySelector('#pcwr-panel');
     applyPanelGeo(panel);
     panel.addEventListener('click', onPanelClick);
-    panel.addEventListener('input', onPanelInput);
-    panel.addEventListener('compositionstart', () => {
-      state.composing = true;
-    });
-    panel.addEventListener('compositionend', (e) => {
-      state.composing = false;
-      onPanelInput(e);
-    });
     panel.addEventListener(
       'pointerover',
       (e) => {
@@ -526,39 +581,6 @@
     }
   }
 
-  function onPanelInput(e) {
-    const inp = e.target.closest?.('[data-act="capture-query"]');
-    if (!inp) return;
-    state.captureQuery = inp.value;
-    if (state.composing) return;
-    render();
-  }
-
-  function snapshotFocus() {
-    const ae = document.activeElement;
-    const panel = document.getElementById('pcwr-panel');
-    if (!ae || !panel?.contains(ae)) return null;
-    if (ae.tagName !== 'INPUT' && ae.tagName !== 'TEXTAREA') return null;
-    return {
-      act: ae.getAttribute('data-act') || '',
-      start: ae.selectionStart,
-      end: ae.selectionEnd,
-    };
-  }
-
-  function restoreFocus(snap) {
-    if (!snap?.act) return;
-    const el = document.querySelector(`#pcwr-panel [data-act="${snap.act}"]`);
-    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
-    el.focus();
-    try {
-      const len = el.value.length;
-      const start = Math.min(len, snap.start ?? len);
-      const end = Math.min(len, snap.end ?? start);
-      el.setSelectionRange(start, end);
-    } catch {}
-  }
-
   function onPanelClick(e) {
     const mon = e.target.closest('.pcwr-mon');
     if (mon?.dataset?.name) {
@@ -567,11 +589,14 @@
       return;
     }
     const t = e.target.closest(
-      '[data-act],[data-tab],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-recalc],[data-dex],[data-set-target]',
+      '[data-act],[data-tab],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
     );
     if (!t) return;
     if (t.dataset.tab) {
-      state.tab = t.dataset.tab === 'fossils' ? 'shiny' : t.dataset.tab;
+      state.tab =
+        t.dataset.tab === 'fossils' || t.dataset.tab === 'capture'
+          ? 'shiny'
+          : t.dataset.tab;
       state.help = false;
       render();
       return;
@@ -619,21 +644,6 @@
     }
     if (act === 'goto-event') {
       state.tab = 'event';
-      render();
-      return;
-    }
-    if (t.dataset.dex) {
-      const id = +t.dataset.dex;
-      if (Number.isFinite(id) && id > 0) {
-        PCWR.predictCapture?.setTargetId?.(id);
-        state.captureQuery = '';
-        render();
-      }
-      return;
-    }
-    if (t.dataset.setTarget !== undefined) {
-      const raw = t.dataset.setTarget;
-      PCWR.predictCapture?.setTargetId?.(raw === '' ? null : +raw);
       render();
       return;
     }
@@ -1364,9 +1374,7 @@
 
   function trainResultHtml() {
     const busy = state.progress?.key === '__train__';
-    const prog = busy
-      ? `<div class="pcwr-row" data-prog="__train__">${esc(progText(state.progress))}</div>`
-      : '';
+    const prog = busy ? trainProgHtml(state.progress) : '';
     const res = state.trainResult;
     let body = '';
     const cacheNote =
@@ -1415,7 +1423,7 @@
         ` · 上限 Lv.${ch?.cap || '?'}</span></div>` +
         `<div class="pcwr-row"><span class="pcwr-label">胜率</span>` +
         `<span class="${winCls}">${res.team?.wins ?? 0}/${res.team?.n ?? 0}</span>` +
-        (res.winPct != null ? ` <span class="pcwr-label">(${res.winPct}%，仅参考)</span>` : '') +
+        (res.winPct != null ? ` <span class="pcwr-label">(${res.winPct}%)</span>` : '') +
         `</div>` +
         `<div class="pcwr-row"><span class="pcwr-label">推荐阵容</span></div>` +
         monsHtml(res.team?.uids || [], fakeFight, { best: true }) +
@@ -1553,7 +1561,7 @@
       }
       ${busy ? `<button type="button" data-act="stop">停止</button>` : ''}
     </div>`;
-    return `<div class="pcwr-train" data-key="__train__">${actions}${trainPartyHtml()}${cacheNote}${prog}${body}</div>`;
+    return `<div class="pcwr-train" data-key="__train__">${actions}${prog}${trainPartyHtml()}${cacheNote}${body}</div>`;
   }
 
   function splitEventFights(fights) {
@@ -1568,9 +1576,12 @@
 
   function render() {
     ensureDom();
-    const focusSnap = snapshotFocus();
     hideMonPreview();
-    if (state.tab === 'fossils' || state.tab === 'journal') {
+    if (
+      state.tab === 'fossils' ||
+      state.tab === 'journal' ||
+      state.tab === 'capture'
+    ) {
       state.tab = 'shiny';
     }
     if (state.open) syncCacheValidity();
@@ -1585,7 +1596,6 @@
     if (!state.open) return;
     if (state.help) {
       body.innerHTML = helpHtml();
-      restoreFocus(focusSnap);
       return;
     }
 
@@ -1601,14 +1611,12 @@
 
     if (!PCWR.bridge.ready()) {
       body.innerHTML = banner + `<div class="pcwr-empty">等待游戏加载…</div>`;
-      restoreFocus(focusSnap);
       return;
     }
 
     // Predict tabs still work when BUILD mismatches (read-only cursors); battle sim stays gated.
     if (!build.ok && !PREDICT_TABS.has(state.tab)) {
       body.innerHTML = banner + `<div class="pcwr-empty">构建未验证，无法计算。</div>`;
-      restoreFocus(focusSnap);
       return;
     }
 
@@ -1617,13 +1625,11 @@
         banner += `<div class="pcwr-banner">游戏 BUILD 与扩展预期不一致，预测可能偏离实况。</div>`;
       }
       body.innerHTML = banner + predictTabHtml(state.tab);
-      restoreFocus(focusSnap);
       return;
     }
 
     if (!build.ok) {
       body.innerHTML = banner + `<div class="pcwr-empty">构建未验证，无法计算。</div>`;
-      restoreFocus(focusSnap);
       return;
     }
 
@@ -1633,7 +1639,6 @@
       ensureTrainParty();
       body.innerHTML = banner + trainResultHtml();
       if (state.progress?.key) updateProgressRow();
-      restoreFocus(focusSnap);
       return;
     }
 
@@ -1650,7 +1655,6 @@
 
     if (!fights.length) {
       body.innerHTML = banner + `<div class="pcwr-empty">${emptyMsg(state.tab)}</div>`;
-      restoreFocus(focusSnap);
       return;
     }
 
@@ -1670,7 +1674,6 @@
     }
 
     if (state.progress?.key) updateProgressRow();
-    restoreFocus(focusSnap);
   }
 
   PCWR.ui = { render, state };

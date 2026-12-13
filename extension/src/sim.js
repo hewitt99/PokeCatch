@@ -186,14 +186,27 @@
         return x;
       });
     if (ch === f.ch) {
-      const boss = nodes.findIndex((n) => n.chapterBoss);
-      const to = f.gym
-        ? nodes.findIndex((n) => n.type === 'gym')
-        : boss >= 0
-          ? boss
-          : nodes.findLastIndex((n) => n.type === 'trainer' || n.type === 'static');
-      if (to < 0) throw new Error('no gym');
-      nodes = nodes.slice(0, to + 1);
+      if (f.routeGrind) {
+        const hasBattle = nodes.some(
+          (n) =>
+            n.type === 'wild' ||
+            n.type === 'trainer' ||
+            n.type === 'static' ||
+            n.type === 'gym',
+        );
+        if (!hasBattle) throw new Error('no route');
+      } else {
+        const boss = nodes.findIndex((n) => n.chapterBoss);
+        const to = f.gym
+          ? nodes.findIndex((n) => n.type === 'gym')
+          : boss >= 0
+            ? boss
+            : nodes.findLastIndex(
+                (n) => n.type === 'trainer' || n.type === 'static',
+              );
+        if (to < 0) throw new Error('no gym');
+        nodes = nodes.slice(0, to + 1);
+      }
     }
     adv.nodes = nodes;
     return { from: 0, to: nodes.length - 1 };
@@ -382,7 +395,8 @@
             last &&
             at === to &&
             (has('victory') ||
-              ev.some((e) => e?.type === 'fled' && (e.calm || e.spirit)))
+              ev.some((e) => e?.type === 'fled' && (e.calm || e.spirit)) ||
+              (f.routeGrind && !has('defeat')))
           ) {
             return { win: true, prog: 1, steps };
           }
@@ -406,6 +420,9 @@
             adv.nodes !== nodes ||
             adv.node > to + (last ? 0 : 1)
           ) {
+            if (f.routeGrind && last && !has('defeat') && !has('fled')) {
+              return { win: true, prog: 1, steps };
+            }
             const foes = b?.enemies || [];
             const all = foes.reduce((s, e) => s + (+G.maxHp(e) || 0), 0);
             const left = foes.reduce((s, e) => s + Math.max(0, +e.hp || 0), 0);
