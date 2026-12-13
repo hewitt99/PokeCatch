@@ -1,6 +1,6 @@
 # PokeCatch 助手
 
-Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**本地计算——战斗胜率 / 练级，以及闪光、超级石、捕捉、全收集与闪光记录。
+Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**本地计算——战斗胜率 / 练级，以及闪光、超级石与全收集。
 
 不自动代打、不预读抽奖、不改存档。产品说明见 [docs/PRD.md](docs/PRD.md)。
 
@@ -30,9 +30,7 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 | 练级 | 读当前队伍，按整体经验效率推荐刷哪、带几只 |
 | 闪光 | 野外下一闪序号（自然 / 星桃）；化石批次也在本页 |
 | 超级石 | 野外 / 定点掉落与 ETA；超级团体战掉落。窗口内可「看胜率」跳活动 |
-| 捕捉 | 查图鉴、设目标，对比无果/蔓莓/金蔓莓（按下一只野外闪那场） |
 | 收集 | 分区图鉴收录缺口；达成后本区野外/化石异色 ×2 |
-| 记录 | 观测到的野外闪光（按本机日期） |
 
 胜率是默认 **60 局**蒙特卡洛，和别人截图差几个百分点是抽样抖动。
 
@@ -58,11 +56,10 @@ npm test
 
 1. 装扩展 → 出现「助手」按钮；面板可放大缩小并记住尺寸；`?` 打开面板内说明
 2. 闪光 / 超级石：与同档只读工具对照下一闪 / 下一颗剩余次数
-3. 捕捉：设目标后三果对比有结果
-4. 闪光页：有探险计划时显示化石批次
-5. 记录：野外闪光遭遇后出现条目
-6. 传说 / 练级：胜率与练级仍可用
-7. 活动：超级团体战天气窗内出现卡片，计算胜率用当前 6 人队
+3. 闪光页：有探险计划时显示化石批次
+4. 收集：分区收录缺口与 ✨×2 文案
+5. 传说 / 练级：胜率与练级仍可用
+6. 活动：超级团体战天气窗内出现卡片，计算胜率用当前 6 人队
 
 ## 结构
 
@@ -74,7 +71,7 @@ extension/
   content/boot.js
   src/bridge.js · team.js · fights.js · sim.js · train.js · target.js
   src/ui.js · ui-predict.js
-  src/predict/   # rng · shiny · mega-stones · capture · fossils · journal
+  src/predict/   # rng · shiny · mega-stones · capture · fossils
 docs/PRD.md
 lib/chance.mjs · fight-kind.mjs
 ```
