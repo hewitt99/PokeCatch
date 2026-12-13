@@ -770,6 +770,7 @@
         for (const p of pool) {
           let v = 0;
           try {
+            // Battle stats (lvl + fightRank). Cards use statsOf(mon, true) / cardStats.
             const s = G.statsOf(p.mon);
             v = s.hp + s.atk + s.def + s.spa + s.spd + s.spe;
           } catch {}

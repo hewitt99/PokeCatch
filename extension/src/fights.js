@@ -270,7 +270,7 @@
     return raidsReady();
   }
 
-  /** Today's regional shiny raids. Only lists regions with a loaded boss (drawn day). */
+  /** Today's regional shiny raids. Game regions() is the drawn lane (no dupes). */
   function listRaids() {
     const N = PCWR.bridge.ns();
     const G = N.Game;
