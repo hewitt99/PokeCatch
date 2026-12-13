@@ -439,6 +439,7 @@
             <button type="button" data-tab="dex">收集</button>
           </div>
         </div>
+        <div id="pcwr-notice" hidden></div>
         <div class="pcwr-body" id="pcwr-body"></div>
         <div class="pcwr-resize" title="拖拽调整大小" aria-label="调整大小"></div>
       </div>
@@ -1564,6 +1565,20 @@
     return `<div class="pcwr-train" data-key="__train__">${actions}${prog}${trainPartyHtml()}${cacheNote}${body}</div>`;
   }
 
+  function syncBuildNotice() {
+    const el = document.getElementById('pcwr-notice');
+    if (!el) return;
+    const build = PCWR.bridge.buildInfo();
+    let html = '';
+    if (!build.actual) {
+      html = `<div class="pcwr-banner bad">尚未读到游戏 BUILD，请刷新页面。</div>`;
+    } else if (!build.match) {
+      html = `<div class="pcwr-banner">游戏已更新（${esc(build.actual)}），扩展按 ${esc(build.expected)} 适配。胜率与预测仍可算，但可能偏离实况。</div>`;
+    }
+    el.hidden = !html;
+    el.innerHTML = html;
+  }
+
   function splitEventFights(fights) {
     const open = [];
     const done = [];
@@ -1594,42 +1609,21 @@
     const helpBtn = panel.querySelector('.pcwr-help-btn');
     helpBtn?.classList.toggle('on', !!state.help);
     if (!state.open) return;
+    syncBuildNotice();
     if (state.help) {
       body.innerHTML = helpHtml();
       return;
     }
 
-    const build = PCWR.bridge.buildInfo();
-    let banner = '';
-    if (!build.actual) {
-      banner = `<div class="pcwr-banner bad">尚未读到游戏 BUILD，请刷新页面。</div>`;
-    } else if (!build.match && !build.ok) {
-      banner = `<div class="pcwr-banner bad">游戏构建 ${esc(build.actual)} 与扩展预期 ${esc(build.expected)} 不一致，已禁用计算。适配后更新扩展，或临时设 localStorage.pcwr-debug=1。</div>`;
-    } else if (build.relaxed) {
-      banner = `<div class="pcwr-banner">调试模式：BUILD ${esc(build.actual)} ≠ ${esc(build.expected)}，仍允许计算。</div>`;
-    }
-
     if (!PCWR.bridge.ready()) {
-      body.innerHTML = banner + `<div class="pcwr-empty">等待游戏加载…</div>`;
+      body.innerHTML = `<div class="pcwr-empty">等待游戏加载…</div>`;
       return;
     }
 
-    // Predict tabs still work when BUILD mismatches (read-only cursors); battle sim stays gated.
-    if (!build.ok && !PREDICT_TABS.has(state.tab)) {
-      body.innerHTML = banner + `<div class="pcwr-empty">构建未验证，无法计算。</div>`;
-      return;
-    }
+    let banner = '';
 
     if (PREDICT_TABS.has(state.tab)) {
-      if (!build.match) {
-        banner += `<div class="pcwr-banner">游戏 BUILD 与扩展预期不一致，预测可能偏离实况。</div>`;
-      }
-      body.innerHTML = banner + predictTabHtml(state.tab);
-      return;
-    }
-
-    if (!build.ok) {
-      body.innerHTML = banner + `<div class="pcwr-empty">构建未验证，无法计算。</div>`;
+      body.innerHTML = predictTabHtml(state.tab);
       return;
     }
 

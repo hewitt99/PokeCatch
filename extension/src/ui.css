@@ -189,6 +189,18 @@
   background: var(--pcwr-acc);
 }
 
+#pcwr-notice {
+  padding: 8px 12px 0;
+}
+
+#pcwr-notice[hidden] {
+  display: none;
+}
+
+#pcwr-notice .pcwr-banner {
+  margin-bottom: 0;
+}
+
 #pcwr-panel .pcwr-body {
   flex: 1;
   overflow: auto;

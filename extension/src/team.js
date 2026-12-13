@@ -111,7 +111,7 @@
 
   const RANK_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
 
-  /** Underground / box rank 0–5 (Game.rankOf). Affects xpForNext via RANK_XP. */
+  /** Underground / box rank 0–5 (Game.rankOf). Cards/PC use this; xpForNext uses RANK_XP. */
   function rankOf(mon) {
     if (!mon) return 0;
     const Game = G();
@@ -122,6 +122,21 @@
     } catch {}
     const raw = Math.floor(+mon.rank || 0);
     return raw > 0 ? Math.min(5, raw) : 0;
+  }
+
+  /**
+   * Battle rank (Game.fightRank). Elite/league caps rank above the tier
+   * via ELITE.OVER; display still uses rankOf. Battles did not change in 0.6.231.
+   */
+  function fightRank(mon) {
+    if (!mon) return 0;
+    const Game = G();
+    try {
+      const live = mon.uid ? Game.getMon?.(mon.uid) : null;
+      const n = +Game.fightRank?.(live || mon);
+      if (Number.isFinite(n) && n > 0) return n;
+    } catch {}
+    return rankOf(mon);
   }
 
   function rankLabel(rank) {
@@ -288,6 +303,7 @@
     describeMons,
     isMegaId,
     rankOf,
+    fightRank,
     rankLabel,
     RANK_ROMAN,
     awayMap,
