@@ -462,6 +462,13 @@
     const N = PCWR.bridge.ns();
     const G = N.Game;
     const C = N.CONFIG;
+    if (f.kind === 'candy') {
+      try {
+        return PCWR.candyRun?.candyFoes?.(f) || [];
+      } catch {
+        return [];
+      }
+    }
     if (f.kind === 'raid') {
       return [
         {
@@ -1301,6 +1308,7 @@
   }
 
   async function search(f, opts = {}) {
+    if (f.kind === 'candy') return PCWR.candyRun.searchCandy(f, opts);
     if (f.kind === 'raid') return raidEvaluate(f, opts);
     if (isWbShield(f)) return wbEvaluate(f, opts);
     if (f.kind === 'wb' && !isWbCapture(f)) return { off: true, at: Date.now() };
@@ -1441,6 +1449,7 @@
 
   /** Evaluate only the current team (faster). */
   async function chanceOnly(f, opts = {}) {
+    if (f.kind === 'candy') return PCWR.candyRun.depthCandy(f, opts);
     if (f.kind === 'raid') return raidEvaluate(f, { ...opts, currentOnly: true });
     if (isWbShield(f)) return wbEvaluate(f, { ...opts, currentOnly: true });
     if (f.kind === 'wb' && !isWbCapture(f)) return { off: true, at: Date.now() };
@@ -1486,6 +1495,9 @@
     teamMons,
     makePlayer,
     raidTrial,
+    buildPool,
+    annotateAway,
+    baseWithPool,
     isWbShield,
     isWbCapture,
     isMegaRaid,

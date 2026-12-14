@@ -70,6 +70,19 @@
     }
   }
 
+  function candyDigest(fight) {
+    if (fight?.kind !== 'candy') return '';
+    try {
+      const best = +fight.best || 0;
+      const start = +fight.start || 1;
+      const day = fight.day || '';
+      const type = fight.type || '';
+      return `candy:${day}:${type}:${start}:${best}`;
+    } catch {
+      return 'candy:0';
+    }
+  }
+
   function heldUids(fight) {
     try {
       return (PCWR.team.heldUids?.(fight) || []).join(',');
@@ -79,11 +92,17 @@
   }
 
   function fpChance(fight) {
-    return `c|${buildTag()}|${fight?.key || ''}|${heldUids(fight)}`;
+    const candy = candyDigest(fight);
+    return `c|${buildTag()}|${fight?.key || ''}|${heldUids(fight)}${
+      candy ? `|${candy}` : ''
+    }`;
   }
 
   function fpBest(fight) {
-    return `b|${buildTag()}|${fight?.key || ''}|${hashIds(ownedSpeciesIds())}`;
+    const candy = candyDigest(fight);
+    return `b|${buildTag()}|${fight?.key || ''}|${hashIds(ownedSpeciesIds())}${
+      candy ? `|${candy}` : ''
+    }`;
   }
 
   function fpTarget(fight) {

@@ -26,7 +26,7 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 | --- | --- |
 | 传说 | 已解锁且未捕获的 legend zone / 精英传说 |
 | 联盟 | 剧情四天王/冠军 + 精英联盟 |
-| 活动 | 天气窗内**超级团体战胜率**、世界首领、今日闪光团体战。掉落看「超级石」 |
+| 活动 | 天气窗内**超级团体战胜率**、世界首领、今日闪光团体战、**糖果工厂期望深度/找阵容**。掉落看「超级石」 |
 | 练级 | 读当前队伍，按整体经验效率推荐刷哪、带几只 |
 | 闪光 | 野外下一闪序号（自然 / 星桃）；化石批次也在本页 |
 | 超级石 | 野外 / 定点掉落与 ETA；超级团体战掉落。窗口内可「看胜率」跳活动 |
@@ -60,6 +60,7 @@ npm test
 4. 收集：分区收录缺口与 ✨×2 文案
 5. 传说 / 练级：胜率与练级仍可用
 6. 活动：超级团体战天气窗内出现卡片，计算胜率用当前 6 人队
+7. 活动：糖果工厂卡片可「计算深度 / 找阵容」；期望层与真存档 `S.candy` 不被改写
 
 ## 结构
 
@@ -69,7 +70,7 @@ extension/
   popup.html          # 工具栏说明，无 Service Worker
   content/early.js
   content/boot.js
-  src/bridge.js · team.js · fights.js · sim.js · train.js · target.js
+  src/bridge.js · team.js · fights.js · candy-run.js · sim.js · train.js · target.js
   src/ui.js · ui-predict.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
 docs/PRD.md

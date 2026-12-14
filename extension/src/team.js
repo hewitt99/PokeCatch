@@ -13,6 +13,9 @@
       // mega: current 6 (lib/fight-kind.mjs MEGA_RAID.teamSize)
       if (fight?.kind === 'wb' || fight?.kind === 'mega')
         return N.CONFIG?.WORLDBOSS?.TEAM || N.CONFIG?.TEAM_SIZE || 6;
+      // candy: CANDY_RUN.TEAM (lib/fight-kind.mjs CANDY_FACTORY.teamSize)
+      if (fight?.kind === 'candy')
+        return N.CONFIG?.CANDY_RUN?.TEAM || N.CONFIG?.TEAM_SIZE || 6;
       return N.CONFIG?.TEAM_SIZE || 6;
     } catch {
       return 6;
@@ -25,7 +28,12 @@
 
   function canFight(fight, mon) {
     if (!mon) return false;
-    if (fight?.kind === 'raid' || fight?.kind === 'wb' || fight?.kind === 'mega')
+    if (
+      fight?.kind === 'raid' ||
+      fight?.kind === 'wb' ||
+      fight?.kind === 'mega' ||
+      fight?.kind === 'candy'
+    )
       return true;
     const N = PCWR.bridge.ns();
     try {
@@ -54,7 +62,12 @@
       if (isEliteRules(fight)) {
         return Game.eliteTeam(uids).length === uids.length;
       }
-      if (fight?.kind === 'raid' || fight?.kind === 'wb' || fight?.kind === 'mega') {
+      if (
+        fight?.kind === 'raid' ||
+        fight?.kind === 'wb' ||
+        fight?.kind === 'mega' ||
+        fight?.kind === 'candy'
+      ) {
         return uids.every((u, i) => !Game.holdsOne(uids.slice(0, i), Game.getMon(u)));
       }
       return uids.every((u, i) => !Game.holdsOne(uids.slice(0, i), Game.getMon(u)));
@@ -68,7 +81,7 @@
     const S = Game.S;
     const has = (u) => !!Game.getMon(u);
     const size = teamSize(fight);
-    if (fight.kind === 'raid' || fight.kind === 'wb') {
+    if (fight.kind === 'raid' || fight.kind === 'wb' || fight.kind === 'candy') {
       return (S.eventTeams?.[fight.team] || [])
         .filter((u) => has(u) && canFight(fight, Game.getMon(u)))
         .slice(0, size);

@@ -924,6 +924,13 @@
         at: Date.now(),
       };
     }
+    if (f.kind === 'candy') {
+      return {
+        skip: true,
+        reason: '糖果工厂看期望层数与找阵容；不设成型目标档。',
+        at: Date.now(),
+      };
+    }
 
     const currentJob = {
       stop: false,
