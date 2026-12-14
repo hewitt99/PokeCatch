@@ -402,6 +402,136 @@
     return out;
   }
 
+  /** Candy Factory day type ready (Cloud.candy / CandyRun.today). */
+  function candyReady() {
+    try {
+      const CR = PCWR.bridge.ns()?.CandyRun;
+      if (!CR) return false;
+      const t = CR.today?.();
+      return !!(t && t.type);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Unlocked but day type not synced yet. */
+  function candyPending() {
+    try {
+      const N = PCWR.bridge.ns();
+      const CR = N.CandyRun;
+      if (!CR?.unlocked?.()) return false;
+      return !candyReady();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Pull today's candy type from Cloud (same as opening the in-game Events page).
+   * Safe to call often; no-ops when already ready.
+   */
+  async function syncCandy() {
+    const N = PCWR.bridge.ns();
+    const CR = N?.CandyRun;
+    if (!CR || candyReady()) return candyReady();
+    try {
+      if (typeof CR.loadDay === 'function') await CR.loadDay();
+      else if (N.Cloud?.candy?.sync) await N.Cloud.candy.sync();
+      else if (N.Cloud?.candy?.day) await N.Cloud.candy.day();
+    } catch {}
+    return candyReady();
+  }
+
+  function typeLabel(type) {
+    if (!type) return '';
+    try {
+      const t = PCWR.bridge.t?.(type);
+      if (t && t !== type) return t;
+    } catch {}
+    const ZH = {
+      normal: '一般',
+      fire: '火',
+      water: '水',
+      grass: '草',
+      electric: '电',
+      ice: '冰',
+      fighting: '格斗',
+      poison: '毒',
+      ground: '地面',
+      flying: '飞行',
+      psychic: '超能力',
+      bug: '虫',
+      rock: '岩石',
+      ghost: '幽灵',
+      dragon: '龙',
+      dark: '恶',
+      steel: '钢',
+      fairy: '妖精',
+    };
+    return ZH[type] || type;
+  }
+
+  /** Daily Candy Factory run (Fabrique de Bonbons). */
+  function listCandyFactory() {
+    const N = PCWR.bridge.ns();
+    const CR = N.CandyRun;
+    const C = N.CONFIG?.CANDY_RUN;
+    if (!CR || !C) return [];
+    let unlocked = false;
+    try {
+      unlocked = !!CR.unlocked?.();
+    } catch {
+      unlocked = false;
+    }
+    if (!unlocked) {
+      return [
+        {
+          kind: 'candy',
+          key: 'candy:locked',
+          team: 'candy',
+          locked: true,
+          off: true,
+          title: '糖果工厂',
+          subtitle: '未解锁（需丰缘大师徽章）',
+        },
+      ];
+    }
+    if (!candyReady()) return [];
+    try {
+      const day = CR.dayKey?.() || CR.today?.()?.day || '';
+      const type = CR.today?.()?.type || '';
+      const best = +CR.best?.() || 0;
+      const starts = typeof CR.starts === 'function' ? CR.starts() : [1];
+      const start = Math.min(...(starts?.length ? starts : [1]));
+      const done = !!CR.playedToday?.();
+      const typeZh = typeLabel(type);
+      return [
+        {
+          kind: 'candy',
+          key: `candy:${day}:${type}:${start}`,
+          team: 'candy',
+          day,
+          type,
+          start,
+          best,
+          done,
+          off: false,
+          title: '糖果工厂',
+          subtitle: PCWR.place.formatWhere({
+            gym: '糖果工厂',
+            extra: [
+              typeZh ? `今日 ${typeZh}` : '',
+              best ? `最佳 ${best} 层` : '尚无记录',
+              done ? '今日已打' : '可挑战',
+            ],
+          }),
+        },
+      ];
+    } catch {
+      return [];
+    }
+  }
+
   /** Arceus world boss while shield/capture is open. */
   function listWorldBoss() {
     const N = PCWR.bridge.ns();
@@ -450,7 +580,12 @@
   }
 
   function listEvents() {
-    return [...listMegaRaids(), ...listWorldBoss(), ...listRaids()];
+    return [
+      ...listMegaRaids(),
+      ...listWorldBoss(),
+      ...listCandyFactory(),
+      ...listRaids(),
+    ];
   }
 
   function findFight(key) {
@@ -471,6 +606,7 @@
     listRaids,
     listMegaRaids,
     listWorldBoss,
+    listCandyFactory,
     listEvents,
     findFight,
     leagueOf,
@@ -478,5 +614,8 @@
     raidsReady,
     raidsPending,
     syncRaids,
+    candyReady,
+    candyPending,
+    syncCandy,
   };
 })();

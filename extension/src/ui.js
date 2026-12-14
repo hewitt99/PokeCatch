@@ -30,6 +30,7 @@
   };
 
   let raidSyncing = false;
+  let candySyncing = false;
   let cacheHydrated = false;
 
   function awayTip(where) {
@@ -353,6 +354,19 @@
       });
   }
 
+  /** Sync Candy Factory day type (Cloud.candy) when pending. */
+  function kickCandySync() {
+    if (candySyncing || state.tab !== 'event' || !state.open) return;
+    if (!PCWR.fights.candyPending?.()) return;
+    candySyncing = true;
+    Promise.resolve(PCWR.fights.syncCandy())
+      .catch(() => false)
+      .then(() => {
+        candySyncing = false;
+        if (state.open && state.tab === 'event') render();
+      });
+  }
+
   function esc(s) {
     return String(s ?? '')
       .replace(/&/g, '&amp;')
@@ -422,6 +436,10 @@
         <div class="pcwr-head">
           <b>PokeCatch 助手 <span class="pcwr-ver">v${PCWR.VERSION || ''}</span></b>
           <div class="pcwr-head-acts">
+            <div class="pcwr-build-wrap" hidden>
+              <button type="button" data-act="build-notice" class="pcwr-build-btn" aria-expanded="false">!</button>
+              <div class="pcwr-build-tip" role="tooltip"></div>
+            </div>
             <button type="button" data-act="help" title="说明" class="pcwr-help-btn">?</button>
             <button type="button" data-act="close" title="关闭">×</button>
           </div>
@@ -439,7 +457,6 @@
             <button type="button" data-tab="dex">收集</button>
           </div>
         </div>
-        <div id="pcwr-notice" hidden></div>
         <div class="pcwr-body" id="pcwr-body"></div>
         <div class="pcwr-resize" title="拖拽调整大小" aria-label="调整大小"></div>
       </div>
@@ -583,6 +600,11 @@
   }
 
   function onPanelClick(e) {
+    const wrap = e.currentTarget.querySelector('.pcwr-build-wrap');
+    if (wrap && !e.target.closest('.pcwr-build-wrap')) {
+      wrap.classList.remove('open');
+      wrap.querySelector('.pcwr-build-btn')?.setAttribute('aria-expanded', 'false');
+    }
     const mon = e.target.closest('.pcwr-mon');
     if (mon?.dataset?.name) {
       e.preventDefault();
@@ -659,6 +681,11 @@
     if (act === 'toggle-done-raids') {
       state.showDoneRaids = !state.showDoneRaids;
       render();
+      return;
+    }
+    if (act === 'build-notice') {
+      const open = wrap?.classList.toggle('open');
+      t.setAttribute('aria-expanded', open ? 'true' : 'false');
       return;
     }
     if (act === 'close') {
@@ -1010,8 +1037,27 @@
     return `<div class="pcwr-row"><span class="pcwr-label">同伴</span><span>${bits}</span></div>`;
   }
 
+  function depthHtml(label, row) {
+    if (!row || row.meanFloor == null) return '';
+    const reach = row.reach || {};
+    const bits = Object.keys(reach)
+      .map(Number)
+      .sort((a, b) => a - b)
+      .map((k) => `${k}层 ${reach[k]}%`)
+      .join(' · ');
+    return (
+      `<div class="pcwr-row"><span class="pcwr-label">${label}</span>` +
+      `<span class="pcwr-pct">期望 ${row.meanFloor}</span>` +
+      ` <span class="pcwr-label">层 · 中位 ${row.p50 ?? '—'} · ${row.n || 0} 跑</span></div>` +
+      (bits
+        ? `<div class="pcwr-row"><span class="pcwr-label">到达率</span><span class="pcwr-label">${esc(bits)}</span></div>`
+        : '')
+    );
+  }
+
   function scoreHtml(label, row) {
     if (!row) return '';
+    if (row.depth || row.meanFloor != null) return depthHtml(label, row);
     if (row.dmg != null) {
       return (
         `<div class="pcwr-row"><span class="pcwr-label">${label}</span>` +
@@ -1235,6 +1281,12 @@
       : '';
 
     if (!res && !busy) {
+      if (fight.kind === 'candy' && fight.locked) {
+        return (
+          `<div class="pcwr-row">糖果工厂未解锁（需丰缘大师徽章）</div>` +
+          actionsHtml(fight)
+        );
+      }
       return (
         prog +
         teamPaneBody(fight, null, 'now') +
@@ -1258,7 +1310,11 @@
             ? '团体战未就绪、未抽同伴，或今日已捕获'
             : fight.kind === 'wb'
               ? '当前阶段不可攻击，或今日次数已用完'
-              : '当前不可挑战'
+              : fight.kind === 'candy'
+                ? fight.locked
+                  ? '糖果工厂未解锁（需丰缘大师徽章）'
+                  : '糖果工厂当前不可模拟'
+                : '当前不可挑战'
         }</div>` +
         actionsHtml(fight)
       );
@@ -1296,32 +1352,36 @@
     const busy = PCWR.sim.busy();
     const thisBusy = state.progress?.key === fight.key;
     const shield = fight.kind === 'wb' && fight.st?.phase === 'shield';
+    const candy = fight.kind === 'candy';
     const bestLabel = shield ? '找更高伤' : '找阵容';
-    const calcLabel = shield ? '估算伤害' : '计算胜率';
+    const calcLabel = shield ? '估算伤害' : candy ? '计算深度' : '计算胜率';
+    const locked = !!(fight.locked || (candy && fight.off));
     const meta = state.cacheMeta[fight.key] || {};
     const recalc = [];
     if (meta.chance) {
       recalc.push(
-        `<button type="button" data-recalc="chance::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重算胜率</button>`,
+        `<button type="button" data-recalc="chance::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${
+          candy ? '重算深度' : '重算胜率'
+        }</button>`,
       );
     }
     if (meta.best) {
       recalc.push(
-        `<button type="button" data-recalc="best::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重算阵容</button>`,
+        `<button type="button" data-recalc="best::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>重算阵容</button>`,
       );
     }
-    if (meta.target) {
+    if (meta.target && !candy) {
       recalc.push(
         `<button type="button" data-recalc="target::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重算目标</button>`,
       );
     }
     const targetBtn =
-      fight.kind === 'mega'
+      fight.kind === 'mega' || candy
         ? ''
         : `<button type="button" data-target="${esc(fight.key)}" ${busy ? 'disabled' : ''}>目标</button>`;
     return `<div class="pcwr-actions">
-      <button type="button" class="primary" data-calc="${esc(fight.key)}" ${busy ? 'disabled' : ''}>${calcLabel}</button>
-      <button type="button" data-best="${esc(fight.key)}" ${busy ? 'disabled' : ''}>${bestLabel}</button>
+      <button type="button" class="primary" data-calc="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${calcLabel}</button>
+      <button type="button" data-best="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${bestLabel}</button>
       ${targetBtn}
       ${recalc.join('')}
       ${thisBusy ? `<button type="button" data-act="stop">停止</button>` : ''}
@@ -1357,7 +1417,7 @@
     if (tab === 'league') return '没有可模拟的联盟：剧情未进入且没有开放的精英联盟。';
     if (tab === 'train') return '练级推荐需要已解锁的剧情章节。';
     if (PREDICT_TABS.has(tab)) return '预测模块未加载。';
-    return '活动未开放：没有超级团体战天气窗口、世界首领未开启，或今日团体战未解锁。掉落看「超级石」，胜率在本页窗口开放时出现。';
+    return '活动未开放：没有超级团体战天气窗口、世界首领未开启、糖果工厂未就绪，或今日团体战未解锁。掉落看「超级石」，胜率/深度在本页出现。';
   }
 
   function trainPartyHtml() {
@@ -1566,17 +1626,30 @@
   }
 
   function syncBuildNotice() {
-    const el = document.getElementById('pcwr-notice');
-    if (!el) return;
+    const wrap = document.querySelector('.pcwr-build-wrap');
+    const btn = wrap?.querySelector('.pcwr-build-btn');
+    const tip = wrap?.querySelector('.pcwr-build-tip');
+    if (!wrap || !btn || !tip) return;
     const build = PCWR.bridge.buildInfo();
-    let html = '';
+    let text = '';
+    let bad = false;
     if (!build.actual) {
-      html = `<div class="pcwr-banner bad">尚未读到游戏 BUILD，请刷新页面。</div>`;
+      text = '尚未读到游戏 BUILD，请刷新页面。';
+      bad = true;
     } else if (!build.match) {
-      html = `<div class="pcwr-banner">游戏已更新（${esc(build.actual)}），扩展按 ${esc(build.expected)} 适配。胜率与预测仍可算，但可能偏离实况。</div>`;
+      text = `游戏已更新（${build.actual}），扩展按 ${build.expected} 适配。胜率与预测仍可算，但可能偏离实况。`;
     }
-    el.hidden = !html;
-    el.innerHTML = html;
+    wrap.hidden = !text;
+    if (!text) {
+      wrap.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.classList.remove('bad');
+      tip.textContent = '';
+      return;
+    }
+    tip.textContent = text;
+    btn.classList.toggle('bad', bad);
+    btn.setAttribute('aria-label', text);
   }
 
   function splitEventFights(fights) {
@@ -1627,7 +1700,10 @@
       return;
     }
 
-    if (state.tab === 'event') kickRaidSync();
+    if (state.tab === 'event') {
+      kickRaidSync();
+      kickCandySync();
+    }
 
     if (state.tab === 'train') {
       ensureTrainParty();
@@ -1645,6 +1721,9 @@
 
     if (state.tab === 'event' && PCWR.fights.raidsPending?.()) {
       banner += `<div class="pcwr-banner">团体战今日首领尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
+    }
+    if (state.tab === 'event' && PCWR.fights.candyPending?.()) {
+      banner += `<div class="pcwr-banner">糖果工厂今日属性尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
     }
 
     if (!fights.length) {

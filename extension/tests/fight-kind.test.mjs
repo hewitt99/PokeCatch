@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { pickFloor } from '../../lib/chance.mjs';
 import {
+  CANDY_FACTORY,
   MEGA_RAID,
+  candyFactoryOpensWith,
   megaRaidOpensWith,
   teamSizeFor,
 } from '../../lib/fight-kind.mjs';
@@ -18,6 +20,20 @@ describe('mega raid contract', () => {
     assert.equal(megaRaidOpensWith('startZone', 6), true);
     assert.equal(megaRaidOpensWith('startRaid', 6), false);
     assert.equal(megaRaidOpensWith('startZone', 2), false);
+  });
+});
+
+describe('candy factory contract', () => {
+  it('opens with startTower and a 6-mon event team', () => {
+    assert.equal(CANDY_FACTORY.startMethod, 'startTower');
+    assert.equal(CANDY_FACTORY.teamSize, 6);
+    assert.equal(CANDY_FACTORY.eventTeamKey, 'candy');
+    assert.equal(CANDY_FACTORY.hasTargetLane, false);
+    assert.equal(teamSizeFor('candy', {}), 6);
+    assert.equal(teamSizeFor('candy', { CANDY_RUN: { TEAM: 6 } }), 6);
+    assert.equal(candyFactoryOpensWith('startTower', 6), true);
+    assert.equal(candyFactoryOpensWith('startZone', 6), false);
+    assert.equal(candyFactoryOpensWith('startTower', 3), false);
   });
 });
 
