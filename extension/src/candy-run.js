@@ -41,6 +41,8 @@
       state.candy = { v: 3, played: null, best: 0, total: {}, run: null, last: null, ignoreLock: true };
     }
     if (state.adv) {
+      // Adventure.ensure() does `d.nodes.length` — never leave nodes null.
+      const nodes = Array.isArray(state.adv.nodes) ? state.adv.nodes : [];
       state.adv = {
         ...state.adv,
         tower: null,
@@ -49,7 +51,7 @@
         league: null,
         battle: null,
         pending: null,
-        nodes: null,
+        nodes,
         node: 0,
       };
     }
@@ -82,6 +84,7 @@
           S.candy.run = null;
           S.candy.ignoreLock = true;
         }
+        if (S.adv && !Array.isArray(S.adv.nodes)) S.adv.nodes = [];
         const adv = A.ensure();
         Object.assign(adv, {
           event: null,
@@ -172,6 +175,7 @@
           S.candy.run = null;
           S.candy.ignoreLock = true;
         }
+        if (S.adv && !Array.isArray(S.adv.nodes)) S.adv.nodes = [];
         const adv = A.ensure();
         Object.assign(adv, {
           event: null,

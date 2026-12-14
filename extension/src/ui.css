@@ -24,29 +24,36 @@
 
 #pcwr-fab {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: 16px;
+  bottom: 16px;
   z-index: 2147483000;
-  width: 56px;
-  height: 56px;
+  width: 40px;
+  height: 40px;
   border: 0;
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--pcwr-acc);
   color: var(--pcwr-on-acc);
-  font: 700 13px/1 inherit;
+  font: 700 11px/1 inherit;
   letter-spacing: 0.02em;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(246, 196, 69, 0.28);
-  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(246, 196, 69, 0.28);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 #pcwr-fab:hover {
   filter: brightness(1.06);
 }
 
+#pcwr-fab.dragging {
+  cursor: grabbing;
+  filter: brightness(1.04);
+}
+
 #pcwr-panel {
   position: fixed;
-  right: 20px;
-  bottom: 88px;
+  right: 16px;
+  bottom: 64px;
   z-index: 2147483000;
   width: 640px;
   max-width: calc(100vw - 24px);

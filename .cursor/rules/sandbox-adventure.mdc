@@ -1,0 +1,28 @@
+---
+description: 只读沙箱与 Adventure/糖果工厂约定；改战斗模拟时必读
+globs: extension/src/{candy-run,sim,fights,team,bridge,ui}.js
+alwaysApply: false
+---
+
+# 沙箱 / Adventure / 糖果工厂
+
+## 只读沙箱（硬约束）
+
+- 模拟只走 `Game.sandbox(clone, …)`，不写回真存档。
+- **`adv.nodes` 必须是数组**。`Adventure.ensure()` 会读 `d.nodes.length`；写成 `null` 会直接炸（UI 显示「计算失败：… reading 'length'」）。
+- 清塔/活动态时：`tower/event/zone/league/battle/pending` 可置空；`nodes` 保留原数组或 `[]`，不要 `null`。
+- `eventTeams` **合并**写入（`{ ...prev, candy: uids }`），禁止整表覆盖成单 key。
+
+## 糖果工厂契约（短索引）
+
+- 队伍键：`eventTeams.candy`；开跑：`Adventure.startTower(ignoreLock, 'candy', start)`。
+- 日属性：`CandyRun.today()` / `loadDay()`；卡片未就绪先 sync，勿对无 type 硬算。
+- 期望深度：沙箱整跑 MC（`candy-run.js`）。找阵容：探针层粗筛再比期望层；定稿不弱于当前队。
+- 无「目标档」；勿改真存档的 `S.candy.played` / `run`（沙箱内可临时 `ignoreLock` + 清 played/run）。
+
+## 排障顺序（「计算失败」）
+
+1. 先查 `extension/src/candy-run.js`：`prepareState` → `ensure` → `startTower` → trial。
+2. 再查 UI catch（`ui.js` 里 `failed` / `error`）与 `sim.js` 路由。
+3. 最后才拆游戏包（如 `/tmp/pc-app*.js`）对 `CandyRun` / `Adventure.ensure`。
+4. 有控制台 `err.stack` 时优先用堆栈，少做盲拆 minify。

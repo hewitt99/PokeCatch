@@ -10,9 +10,11 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 2. 打开「开发者模式」
 3. 「加载已解压的扩展程序」→ 选择本仓库的 `extension/` 目录
 4. 打开或硬刷新 https://pokecatch-online.app/
-5. 右下角点「助手」打开面板（可拖标题栏移动，右下角拖拽改大小）
+5. 右下角点「助手」打开面板（按钮可拖动并记住位置；面板可拖标题栏移动，右下角拖拽改大小）
 
 改代码后：先在扩展页点**重新加载**，再对游戏页**硬刷新**（钩子在 `document_start`）。面板版本以标题栏 `v…` 为准，须与 `extension/manifest.json` 一致。
+
+胜率 / 阵容 / 目标 / 练级结果写入 `localStorage`；刷新或 SPA 路由切走再回来，指纹未变时直接复现（卡片上有「缓存 · …」）。
 
 工具栏图标打开说明弹窗（无后台 Service Worker）。页内功能只走 content script，右下角「助手」能开即可。
 
