@@ -12,8 +12,14 @@
   function start() {
     PCWR.ui.render();
     PCWR.bridge.exposeDebug({ started: true });
-    // Re-render occasionally so team changes in-game show up when panel is open.
+    // Keep fab alive across SPA route swaps; refresh open panel when idle.
     setInterval(() => {
+      if (!document.getElementById('pcwr-root')) {
+        try {
+          PCWR.ui.render();
+        } catch {}
+        return;
+      }
       if (!PCWR.ui.state.open || PCWR.sim.busy()) return;
       PCWR.ui.render();
     }, 4000);

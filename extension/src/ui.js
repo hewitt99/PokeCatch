@@ -3,7 +3,18 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const PANEL_GEO_KEY = 'pcwr-panel-geo';
+  const FAB_GEO_KEY = 'pcwr-fab-geo';
+  const UI_PREF_KEY = 'pcwr-ui-pref';
   const PREDICT_TABS = new Set(['shiny', 'stones', 'dex']);
+  const TABS = new Set([
+    'zone',
+    'league',
+    'event',
+    'train',
+    'shiny',
+    'stones',
+    'dex',
+  ]);
 
   const state = {
     open: false,
@@ -382,27 +393,32 @@
     return PCWR.uiPredict.helpHtml({ esc, state });
   }
 
-  function loadPanelGeo() {
+  function loadJson(key) {
     try {
-      return JSON.parse(localStorage.getItem(PANEL_GEO_KEY) || 'null');
+      return JSON.parse(localStorage.getItem(key) || 'null');
     } catch {
       return null;
     }
   }
 
-  function savePanelGeo(panel) {
+  function saveJson(key, value) {
     try {
-      const r = panel.getBoundingClientRect();
-      localStorage.setItem(
-        PANEL_GEO_KEY,
-        JSON.stringify({
-          left: r.left,
-          top: r.top,
-          width: r.width,
-          height: r.height,
-        }),
-      );
+      localStorage.setItem(key, JSON.stringify(value));
     } catch {}
+  }
+
+  function loadPanelGeo() {
+    return loadJson(PANEL_GEO_KEY);
+  }
+
+  function savePanelGeo(panel) {
+    const r = panel.getBoundingClientRect();
+    saveJson(PANEL_GEO_KEY, {
+      left: r.left,
+      top: r.top,
+      width: r.width,
+      height: r.height,
+    });
   }
 
   function applyPanelGeo(panel) {
@@ -426,12 +442,50 @@
     }
   }
 
+  function loadFabGeo() {
+    return loadJson(FAB_GEO_KEY);
+  }
+
+  function saveFabGeo(fab) {
+    const r = fab.getBoundingClientRect();
+    saveJson(FAB_GEO_KEY, { left: r.left, top: r.top });
+  }
+
+  function clampFabPos(left, top, size = 40) {
+    const maxL = Math.max(8, window.innerWidth - size - 8);
+    const maxT = Math.max(8, window.innerHeight - size - 8);
+    return {
+      left: Math.max(8, Math.min(+left || 8, maxL)),
+      top: Math.max(8, Math.min(+top || 8, maxT)),
+    };
+  }
+
+  function applyFabGeo(fab) {
+    const geo = loadFabGeo();
+    if (!geo || !Number.isFinite(geo.left) || !Number.isFinite(geo.top)) return;
+    const pos = clampFabPos(geo.left, geo.top, fab.offsetWidth || 40);
+    fab.style.left = `${pos.left}px`;
+    fab.style.top = `${pos.top}px`;
+    fab.style.right = 'auto';
+    fab.style.bottom = 'auto';
+  }
+
+  function loadUiPref() {
+    const pref = loadJson(UI_PREF_KEY);
+    if (pref?.tab && TABS.has(pref.tab)) state.tab = pref.tab;
+  }
+
+  function saveUiPref() {
+    saveJson(UI_PREF_KEY, { tab: state.tab });
+  }
+
   function ensureDom() {
     if (document.getElementById('pcwr-root')) return;
+    loadUiPref();
     const root = document.createElement('div');
     root.id = 'pcwr-root';
     root.innerHTML = `
-      <button type="button" id="pcwr-fab" title="PokeCatch 助手 ${PCWR.VERSION || ''}">助手</button>
+      <button type="button" id="pcwr-fab" title="PokeCatch 助手 ${PCWR.VERSION || ''}（可拖动）">助手</button>
       <div id="pcwr-panel" aria-label="PokeCatch 助手 ${PCWR.VERSION || ''}">
         <div class="pcwr-head">
           <b>PokeCatch 助手 <span class="pcwr-ver">v${PCWR.VERSION || ''}</span></b>
@@ -463,10 +517,59 @@
     `;
     document.documentElement.appendChild(root);
 
-    root.querySelector('#pcwr-fab').addEventListener('click', () => {
+    const fab = root.querySelector('#pcwr-fab');
+    applyFabGeo(fab);
+    let fabDrag = null;
+    fab.addEventListener('pointerdown', (e) => {
+      if (e.button != null && e.button !== 0) return;
+      const r = fab.getBoundingClientRect();
+      fabDrag = {
+        x: e.clientX - r.left,
+        y: e.clientY - r.top,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      };
+      fab.setPointerCapture(e.pointerId);
+    });
+    fab.addEventListener('pointermove', (e) => {
+      if (!fabDrag) return;
+      const dx = e.clientX - fabDrag.startX;
+      const dy = e.clientY - fabDrag.startY;
+      if (!fabDrag.moved && Math.hypot(dx, dy) > 6) {
+        fabDrag.moved = true;
+        fab.classList.add('dragging');
+      }
+      if (!fabDrag.moved) return;
+      const pos = clampFabPos(
+        e.clientX - fabDrag.x,
+        e.clientY - fabDrag.y,
+        fab.offsetWidth || 40,
+      );
+      fab.style.left = `${pos.left}px`;
+      fab.style.top = `${pos.top}px`;
+      fab.style.right = 'auto';
+      fab.style.bottom = 'auto';
+    });
+    const endFabDrag = () => {
+      if (!fabDrag) return;
+      const moved = fabDrag.moved;
+      fab.classList.remove('dragging');
+      fabDrag = null;
+      if (moved) {
+        saveFabGeo(fab);
+        return;
+      }
       state.open = !state.open;
       hideMonPreview();
       render();
+    };
+    fab.addEventListener('pointerup', endFabDrag);
+    fab.addEventListener('pointercancel', () => {
+      if (!fabDrag) return;
+      if (fabDrag.moved) saveFabGeo(fab);
+      fab.classList.remove('dragging');
+      fabDrag = null;
     });
 
     const panel = root.querySelector('#pcwr-panel');
@@ -621,6 +724,7 @@
           ? 'shiny'
           : t.dataset.tab;
       state.help = false;
+      saveUiPref();
       render();
       return;
     }
@@ -667,6 +771,7 @@
     }
     if (act === 'goto-event') {
       state.tab = 'event';
+      saveUiPref();
       render();
       return;
     }
@@ -1664,6 +1769,8 @@
 
   function render() {
     ensureDom();
+    // Restore fight/train results from localStorage before paint (refresh / SPA remount).
+    ensureCacheHydrated();
     hideMonPreview();
     if (
       state.tab === 'fossils' ||
@@ -1673,8 +1780,10 @@
       state.tab = 'shiny';
     }
     if (state.open) syncCacheValidity();
+    else if (PCWR.bridge.ready()) syncTrainCacheValidity();
     const panel = document.getElementById('pcwr-panel');
     const body = document.getElementById('pcwr-body');
+    if (!panel || !body) return;
     panel.classList.toggle('open', state.open);
     document.querySelectorAll('#pcwr-panel .pcwr-tabs button').forEach((b) => {
       b.classList.toggle('on', b.dataset.tab === state.tab);
