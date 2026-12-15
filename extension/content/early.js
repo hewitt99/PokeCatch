@@ -5,7 +5,7 @@
   window.__pcwrEarly = true;
 
   // Deployment id from boot.js — bump when adapting to a new game build.
-  const EXPECTED_BUILD = '5718a4349b';
+  const EXPECTED_BUILD = '0858e68d80';
   window.__pcwrExpectedBuild = EXPECTED_BUILD;
 
   let listening = true;

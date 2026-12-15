@@ -15,6 +15,17 @@
     'stones',
     'dex',
   ]);
+  const EVENT_FILTERS = [
+    { id: 'all', label: '全部' },
+    { id: 'open', label: '开放中' },
+    { id: 'done', label: '已捕获' },
+    { id: 'candy', label: '糖果' },
+    { id: 'wb', label: '世界首领' },
+    { id: 'raid', label: '团体战' },
+    { id: 'legmega', label: '传说超级团体战' },
+    { id: 'mega', label: '超级团体战' },
+  ];
+  const EVENT_FILTER_IDS = new Set(EVENT_FILTERS.map((f) => f.id));
 
   const state = {
     open: false,
@@ -28,7 +39,8 @@
     /** Per-fight cache meta: { chance?, best?, target? } -> { fp, at } */
     cacheMeta: {},
     progress: null,
-    showDoneRaids: false,
+    /** Activity tab secondary filter pill */
+    eventFilter: 'all',
     /** Per-fight result pane: now | avail | owned | target */
     panes: {},
     /** Per-fight target lane id when pane=target */
@@ -42,6 +54,7 @@
 
   let raidSyncing = false;
   let candySyncing = false;
+  let legMegaSyncing = false;
   let cacheHydrated = false;
 
   function awayTip(where) {
@@ -199,14 +212,9 @@
   }
 
   function cacheNoteHtml(key) {
-    const meta = state.cacheMeta[key];
-    if (!meta) return '';
-    const parts = [];
-    if (meta.chance) parts.push(`胜率 ${PCWR.cache.cacheAgeLabel(meta.chance.at)}`);
-    if (meta.best) parts.push(`阵容 ${PCWR.cache.cacheAgeLabel(meta.best.at)}`);
-    if (meta.target) parts.push(`目标 ${PCWR.cache.cacheAgeLabel(meta.target.at)}`);
-    if (!parts.length) return '';
-    return `<div class="pcwr-pred-meta pcwr-cache-note">${esc(parts.join(' · '))}</div>`;
+    // Age is shown on the fight card header; keep body free of a thick note.
+    void key;
+    return '';
   }
 
   function applyCachedPayload(key, kind, hit) {
@@ -378,6 +386,19 @@
       });
   }
 
+  /** Sync Tuesday Legendary Mega Raid week boss when pending. */
+  function kickLegMegaSync() {
+    if (legMegaSyncing || state.tab !== 'event' || !state.open) return;
+    if (!PCWR.fights.legMegaPending?.()) return;
+    legMegaSyncing = true;
+    Promise.resolve(PCWR.fights.syncLegMega())
+      .catch(() => false)
+      .then(() => {
+        legMegaSyncing = false;
+        if (state.open && state.tab === 'event') render();
+      });
+  }
+
   function esc(s) {
     return String(s ?? '')
       .replace(/&/g, '&amp;')
@@ -385,12 +406,25 @@
       .replace(/"/g, '&quot;');
   }
 
+  /** Long explanatory copy → hover/focus tip; keep decision digits inline. */
+  function infoTipHtml(text, ariaLabel = '说明') {
+    if (!text) return '';
+    return (
+      `<span class="pcwr-tip-wrap">` +
+      `<button type="button" class="pcwr-tip-btn" data-act="info-tip" aria-expanded="false" aria-label="${esc(
+        ariaLabel,
+      )}">?</button>` +
+      `<span class="pcwr-tip" role="tooltip">${esc(text)}</span>` +
+      `</span>`
+    );
+  }
+
   function predictTabHtml(tab) {
-    return PCWR.uiPredict.tabHtml(tab, { esc, state });
+    return PCWR.uiPredict.tabHtml(tab, { esc, state, infoTipHtml });
   }
 
   function helpHtml() {
-    return PCWR.uiPredict.helpHtml({ esc, state });
+    return PCWR.uiPredict.helpHtml({ esc, state, infoTipHtml });
   }
 
   function loadJson(key) {
@@ -473,10 +507,144 @@
   function loadUiPref() {
     const pref = loadJson(UI_PREF_KEY);
     if (pref?.tab && TABS.has(pref.tab)) state.tab = pref.tab;
+    if (pref?.eventFilter && EVENT_FILTER_IDS.has(pref.eventFilter)) {
+      state.eventFilter = pref.eventFilter;
+    }
   }
 
   function saveUiPref() {
-    saveJson(UI_PREF_KEY, { tab: state.tab });
+    saveJson(UI_PREF_KEY, {
+      tab: state.tab,
+      eventFilter: state.eventFilter || 'all',
+    });
+  }
+
+  function isEventOpen(f) {
+    if (!f || f.locked || f.off) return false;
+    if (f.kind === 'raid' && f.done) return false;
+    if (f.kind === 'candy' && f.done) return false;
+    if (f.kind === 'legmega' && f.done) return false;
+    return true;
+  }
+
+  function eventFilterMatch(f, filter) {
+    const id = filter || 'all';
+    if (id === 'all') return true;
+    if (id === 'open') return isEventOpen(f);
+    if (id === 'done') return f.kind === 'raid' && !!f.done;
+    if (id === 'candy') return f.kind === 'candy';
+    if (id === 'wb') return f.kind === 'wb';
+    if (id === 'raid') return f.kind === 'raid';
+    if (id === 'legmega') return f.kind === 'legmega';
+    if (id === 'mega') return f.kind === 'mega';
+    return true;
+  }
+
+  function eventFilterCounts(fights) {
+    const counts = { all: fights.length };
+    for (const f of EVENT_FILTERS) {
+      if (f.id === 'all') continue;
+      counts[f.id] = fights.filter((x) => eventFilterMatch(x, f.id)).length;
+    }
+    return counts;
+  }
+
+  function eventPillsHtml(fights) {
+    const counts = eventFilterCounts(fights);
+    const cur = EVENT_FILTER_IDS.has(state.eventFilter)
+      ? state.eventFilter
+      : 'all';
+    if (cur !== 'all' && !(counts[cur] > 0)) state.eventFilter = 'all';
+    const active = state.eventFilter || 'all';
+    let html = `<div class="pcwr-pills" role="tablist" aria-label="活动筛选">`;
+    for (const f of EVENT_FILTERS) {
+      const n = counts[f.id] || 0;
+      if (f.id !== 'all' && n === 0) continue;
+      html += `<button type="button" data-event-filter="${esc(f.id)}" class="${
+        f.id === active ? 'on' : ''
+      }" role="tab" aria-selected="${f.id === active ? 'true' : 'false'}">${esc(
+        f.label,
+      )}${f.id === 'all' ? '' : ` ${n}`}</button>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  function fightStatusBadge(fight) {
+    if (fight.locked) {
+      return { text: '未解锁', tone: 'muted' };
+    }
+    if (fight.kind === 'raid' && fight.done) {
+      return { text: '已捕获', tone: 'muted' };
+    }
+    if (fight.kind === 'candy' && fight.done) {
+      return { text: '今日已打', tone: 'muted' };
+    }
+    if (fight.kind === 'legmega' && fight.done) {
+      return { text: '已完成', tone: 'muted' };
+    }
+    if (fight.kind === 'wb' && fight.st?.phase === 'shield') {
+      return { text: '护盾', tone: 'warn' };
+    }
+    if (fight.kind === 'wb' && fight.st?.phase === 'capture') {
+      return { text: '捕获', tone: 'warn' };
+    }
+    if (fight.off) {
+      return { text: '不可模拟', tone: 'muted' };
+    }
+    if (fight.kind === 'legmega' && fight.step === 7) {
+      return { text: '捕捉', tone: 'warn' };
+    }
+    if (fight.kind === 'legmega' && fight.step === 6) {
+      return { text: '异色捕捉', tone: 'warn' };
+    }
+    if (fight.kind === 'legmega' && fight.step >= 1 && fight.step <= 5) {
+      return { text: '精英', tone: 'good' };
+    }
+    if (fight.here) {
+      return { text: '进行中', tone: 'good' };
+    }
+    if (
+      fight.kind === 'raid' ||
+      fight.kind === 'mega' ||
+      fight.kind === 'legmega' ||
+      fight.kind === 'wb'
+    ) {
+      return { text: '可挑战', tone: 'good' };
+    }
+    return { text: '开放中', tone: 'good' };
+  }
+
+  /** Headline metric from cached result for fight card header. */
+  function fightHeadlineMetric(fight) {
+    const res = state.results[fight.key];
+    const meta = state.cacheMeta[fight.key];
+    if (!res) {
+      return { text: '', age: '' };
+    }
+    const row =
+      res.now ||
+      res.best ||
+      res.available ||
+      (res.depth ? res : null);
+    let text = '';
+    if (row?.meanFloor != null || row?.depth) {
+      text = `期望 ${row.meanFloor ?? '—'}`;
+    } else if (row?.dmg != null) {
+      text = `${row.dmg}`;
+    } else if (row?.pct != null) {
+      text = `${row.pct}%`;
+    } else if (row?.wins != null && row?.n) {
+      text = `${row.wins}/${row.n}`;
+    }
+    let age = '';
+    if (meta?.chance?.at || meta?.best?.at) {
+      const at = Math.max(meta.chance?.at || 0, meta.best?.at || 0);
+      age = PCWR.cache?.cacheAgeLabel?.(at) || '';
+    } else if (meta?.target?.at && !text) {
+      age = PCWR.cache?.cacheAgeLabel?.(meta.target.at) || '';
+    }
+    return { text, age };
   }
 
   function ensureDom() {
@@ -702,11 +870,23 @@
     }
   }
 
+  function closeOpenTips(panel, except) {
+    panel.querySelectorAll('.pcwr-tip-wrap.open').forEach((w) => {
+      if (except && w === except) return;
+      w.classList.remove('open');
+      w.querySelector('.pcwr-tip-btn')?.setAttribute('aria-expanded', 'false');
+    });
+  }
+
   function onPanelClick(e) {
-    const wrap = e.currentTarget.querySelector('.pcwr-build-wrap');
+    const panel = e.currentTarget;
+    const wrap = panel.querySelector('.pcwr-build-wrap');
     if (wrap && !e.target.closest('.pcwr-build-wrap')) {
       wrap.classList.remove('open');
       wrap.querySelector('.pcwr-build-btn')?.setAttribute('aria-expanded', 'false');
+    }
+    if (!e.target.closest('.pcwr-tip-wrap')) {
+      closeOpenTips(panel);
     }
     const mon = e.target.closest('.pcwr-mon');
     if (mon?.dataset?.name) {
@@ -715,7 +895,7 @@
       return;
     }
     const t = e.target.closest(
-      '[data-act],[data-tab],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
+      '[data-act],[data-tab],[data-event-filter],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
     );
     if (!t) return;
     if (t.dataset.tab) {
@@ -726,6 +906,15 @@
       state.help = false;
       saveUiPref();
       render();
+      return;
+    }
+    if (t.dataset.eventFilter) {
+      const id = t.dataset.eventFilter;
+      if (EVENT_FILTER_IDS.has(id)) {
+        state.eventFilter = id;
+        saveUiPref();
+        render();
+      }
       return;
     }
     if (t.dataset.stonePane) {
@@ -783,12 +972,16 @@
       }
       return;
     }
-    if (act === 'toggle-done-raids') {
-      state.showDoneRaids = !state.showDoneRaids;
-      render();
+    if (act === 'info-tip') {
+      const tipWrap = t.closest('.pcwr-tip-wrap');
+      if (!tipWrap) return;
+      closeOpenTips(panel, tipWrap);
+      const open = tipWrap.classList.toggle('open');
+      t.setAttribute('aria-expanded', open ? 'true' : 'false');
       return;
     }
     if (act === 'build-notice') {
+      closeOpenTips(panel);
       const open = wrap?.classList.toggle('open');
       t.setAttribute('aria-expanded', open ? 'true' : 'false');
       return;
@@ -1243,20 +1436,21 @@
     const badge = lane.ok
       ? `<span class="pcwr-pct">≥90%</span>`
       : `<span class="pcwr-pct zero">未达 90%</span>`;
+    const laneExplain =
+      lane.lane === 'ceiling' || lane.ceiling
+        ? '假想满级全图鉴（含传说/Mega），按本关克制搜索理论上限；不一定能到 90%。'
+        : '成型档：不新开传说，Mega 按超级石难度截断；已有传说/一键队会保底参与比较。可能低于游戏「一键优化」（它可用全部已有传说）。找阵容/当前才对齐一键队。';
     let html = `<div class="pcwr-row">${badge}`;
     if (team?.wins != null && team?.n != null) {
       html += ` <span class="pcwr-label">${team.wins}/${team.n}`;
       if (team.pct != null) html += ` (${team.pct}%)`;
       html += `</span>`;
     }
-    html += `</div>`;
-    if (lane.lane === 'ceiling' || lane.ceiling) {
-      html += `<div class="pcwr-pred-meta">假想满级全图鉴（含传说/Mega），按本关克制搜索理论上限；不一定能到 90%。</div>`;
-    } else {
-      html += `<div class="pcwr-pred-meta">成型档：不新开传说，Mega 按超级石难度截断；已有传说/一键队会保底参与比较。可能低于游戏「一键优化」（它可用全部已有传说）。找阵容/当前才对齐一键队。</div>`;
-    }
+    html += ` ${infoTipHtml(laneExplain, '目标档说明')}</div>`;
     if (lane.diag?.hint) {
-      html += `<div class="pcwr-pred-meta">诊断：平均进度 ${esc(String(lane.diag.prog))}%，${esc(lane.diag.hint)}</div>`;
+      html += `<div class="pcwr-row"><span class="pcwr-label">诊断</span>平均进度 ${esc(
+        String(lane.diag.prog),
+      )}% ${infoTipHtml(lane.diag.hint, '诊断说明')}</div>`;
     }
     html += targetMonsHtml(lane, fight);
     if (lane.stoneHint) {
@@ -1392,6 +1586,12 @@
           actionsHtml(fight)
         );
       }
+      if (fight.kind === 'legmega' && fight.locked) {
+        return (
+          `<div class="pcwr-row">传说超级团体战未解锁（需卡洛斯通关）</div>` +
+          actionsHtml(fight)
+        );
+      }
       return (
         prog +
         teamPaneBody(fight, null, 'now') +
@@ -1419,7 +1619,13 @@
                 ? fight.locked
                   ? '糖果工厂未解锁（需丰缘大师徽章）'
                   : '糖果工厂当前不可模拟'
-                : '当前不可挑战'
+                : fight.kind === 'legmega'
+                  ? fight.locked
+                    ? '传说超级团体战未解锁（需卡洛斯通关）'
+                    : fight.done
+                      ? '本周传说超级团体战已完成'
+                      : '传说超级团体战当前不可模拟'
+                  : '当前不可挑战'
         }</div>` +
         actionsHtml(fight)
       );
@@ -1458,32 +1664,36 @@
     const thisBusy = state.progress?.key === fight.key;
     const shield = fight.kind === 'wb' && fight.st?.phase === 'shield';
     const candy = fight.kind === 'candy';
-    const bestLabel = shield ? '找更高伤' : '找阵容';
-    const calcLabel = shield ? '估算伤害' : candy ? '计算深度' : '计算胜率';
-    const locked = !!(fight.locked || (candy && fight.off));
+    // Short labels: 胜率/阵容/目标 (depth/dmg variants stay parallel).
+    const bestLabel = shield ? '更高伤' : '阵容';
+    const calcLabel = shield ? '伤害' : candy ? '深度' : '胜率';
+    const legmega = fight.kind === 'legmega';
+    const locked = !!(fight.locked || ((candy || legmega) && fight.off));
+    const wantTarget = !candy && !shield;
     const meta = state.cacheMeta[fight.key] || {};
     const recalc = [];
     if (meta.chance) {
       recalc.push(
-        `<button type="button" data-recalc="chance::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${
-          candy ? '重算深度' : '重算胜率'
+        `<button type="button" class="ghost" data-recalc="chance::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${
+          candy ? '重深度' : shield ? '重伤害' : '重胜率'
         }</button>`,
       );
     }
     if (meta.best) {
       recalc.push(
-        `<button type="button" data-recalc="best::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>重算阵容</button>`,
+        `<button type="button" class="ghost" data-recalc="best::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${
+          shield ? '重更高伤' : '重阵容'
+        }</button>`,
       );
     }
-    if (meta.target && !candy) {
+    if (meta.target && wantTarget) {
       recalc.push(
-        `<button type="button" data-recalc="target::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重算目标</button>`,
+        `<button type="button" class="ghost" data-recalc="target::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重目标</button>`,
       );
     }
-    const targetBtn =
-      fight.kind === 'mega' || candy
-        ? ''
-        : `<button type="button" data-target="${esc(fight.key)}" ${busy ? 'disabled' : ''}>目标</button>`;
+    const targetBtn = wantTarget
+      ? `<button type="button" data-target="${esc(fight.key)}" ${busy ? 'disabled' : ''}>目标</button>`
+      : '';
     return `<div class="pcwr-actions">
       <button type="button" class="primary" data-calc="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${calcLabel}</button>
       <button type="button" data-best="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${bestLabel}</button>
@@ -1497,20 +1707,36 @@
     const img =
       fight.kind === 'zone' ||
       fight.kind === 'elite' ||
+      fight.kind === 'legmega' ||
       fight.kind === 'raid' ||
       fight.kind === 'wb' ||
       fight.kind === 'mega'
         ? PCWR.bridge.spriteUrl(
             fight.foe,
-            (fight.kind === 'elite' && fight.tier === 6) || !!fight.shiny,
+            (fight.kind === 'elite' && fight.tier === 6) ||
+              (fight.kind === 'legmega' && fight.tier === 6) ||
+              !!fight.shiny,
           )
         : '';
+    const badge = fightStatusBadge(fight);
+    const metric = fightHeadlineMetric(fight);
     return `<div class="pcwr-fight" data-key="${esc(fight.key)}">
       <div class="pcwr-fight-h">
         ${img ? `<img src="${esc(img)}" alt="" />` : ''}
         <div class="pcwr-meta">
-          <b>${esc(fight.title)}</b>
-          <span>${esc(fight.subtitle || '')}${fight.here ? ' · 进行中' : ''}</span>
+          <div class="pcwr-meta-top">
+            <b>${esc(fight.title)}</b>
+            <span class="pcwr-badge ${esc(badge.tone)}">${esc(badge.text)}</span>
+          </div>
+          <span class="pcwr-sub">${esc(fight.subtitle || '')}</span>
+        </div>
+        <div class="pcwr-head-metric">
+          ${
+            metric.text
+              ? `<span class="pcwr-pct">${esc(metric.text)}</span>`
+              : `<span class="pcwr-metric-empty">未计算</span>`
+          }
+          ${metric.age ? `<span class="pcwr-cache-age">${esc(metric.age)}</span>` : ''}
         </div>
       </div>
       ${resultHtml(fight)}
@@ -1669,7 +1895,10 @@
           body += `<div class="pcwr-row pcwr-train-cmp">${bandTxt}</div>`;
         }
         if (candy.summary) {
-          body += `<div class="pcwr-row pcwr-dim">${esc(candy.summary)}</div>`;
+          body += `<div class="pcwr-row"><span class="pcwr-label">糖果说明</span>${infoTipHtml(
+            candy.summary,
+            '升级果说明',
+          )}</div>`;
         }
       }
       const eta = res.eta;
@@ -1710,9 +1939,17 @@
           ? `挂机${fastLbl}与离线同为约 ${afkMs}ms/步（游戏把 OFFLINE_STEP_MS 设成 ACTION_MS÷加速），墙钟相同；×1 更慢`
           : `挂机${fastLbl}=开着游戏最快加速；离线=关游戏（OFFLINE_STEP_MS）`;
         if (cap) tip += `；单次离线最多约 ${cap} 小时`;
-        body += `<div class="pcwr-row pcwr-dim">${esc(tip)}</div>`;
+        body += `<div class="pcwr-row"><span class="pcwr-label">耗时说明</span>${infoTipHtml(
+          tip,
+          '挂机与离线',
+        )}</div>`;
       }
-      body += `<div class="pcwr-row pcwr-dim">${esc(res.note || '')}</div>`;
+      if (res.note) {
+        body += `<div class="pcwr-row"><span class="pcwr-label">备注</span>${infoTipHtml(
+          res.note,
+          '练级备注',
+        )}</div>`;
+      }
     }
     const busyBtn = PCWR.sim.busy();
     const hasCached =
@@ -1755,16 +1992,6 @@
     tip.textContent = text;
     btn.classList.toggle('bad', bad);
     btn.setAttribute('aria-label', text);
-  }
-
-  function splitEventFights(fights) {
-    const open = [];
-    const done = [];
-    for (const f of fights) {
-      if (f.kind === 'raid' && f.done) done.push(f);
-      else open.push(f);
-    }
-    return { open, done };
   }
 
   function render() {
@@ -1812,6 +2039,7 @@
     if (state.tab === 'event') {
       kickRaidSync();
       kickCandySync();
+      kickLegMegaSync();
     }
 
     if (state.tab === 'train') {
@@ -1834,6 +2062,9 @@
     if (state.tab === 'event' && PCWR.fights.candyPending?.()) {
       banner += `<div class="pcwr-banner">糖果工厂今日属性尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
     }
+    if (state.tab === 'event' && PCWR.fights.legMegaPending?.()) {
+      banner += `<div class="pcwr-banner">传说超级团体战本周首领尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
+    }
 
     if (!fights.length) {
       body.innerHTML = banner + `<div class="pcwr-empty">${emptyMsg(state.tab)}</div>`;
@@ -1841,14 +2072,15 @@
     }
 
     if (state.tab === 'event') {
-      const { open, done } = splitEventFights(fights);
-      let html = banner + open.map(fightCard).join('');
-      if (done.length) {
-        const n = done.length;
-        html += `<button type="button" class="pcwr-fold" data-act="toggle-done-raids">${
-          state.showDoneRaids ? `收起已捕获团体战（${n}）` : `已捕获团体战（${n}）`
-        }</button>`;
-        if (state.showDoneRaids) html += done.map(fightCard).join('');
+      const pills = eventPillsHtml(fights);
+      const filtered = fights.filter((f) =>
+        eventFilterMatch(f, state.eventFilter || 'all'),
+      );
+      let html = banner + pills;
+      if (!filtered.length) {
+        html += `<div class="pcwr-empty">当前筛选下没有活动</div>`;
+      } else {
+        html += filtered.map(fightCard).join('');
       }
       body.innerHTML = html;
     } else {

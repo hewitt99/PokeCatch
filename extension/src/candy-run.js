@@ -30,6 +30,16 @@
     state.muted = true;
     state.road = null;
     state.eventTeams = { ...(state.eventTeams || {}), candy: [...teamUids] };
+    // Depth / 阵容 calc at MAX_LEVEL; panel still shows real box levels.
+    try {
+      const cap = PCWR.bridge.ns().CONFIG?.MAX_LEVEL || 100;
+      const want = new Set(teamUids || []);
+      for (const m of state.mons || []) {
+        if (!m || !want.has(m.uid)) continue;
+        m.level = cap;
+        m.xp = 0;
+      }
+    } catch {}
     if (state.candy) {
       state.candy = {
         ...state.candy,

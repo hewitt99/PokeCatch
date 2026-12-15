@@ -322,7 +322,8 @@
   /** Owned mon at max level for target search; keep real uid so 当前/一键队可直接作种子. */
   function ownedMonForSearch(have) {
     const mon = JSON.parse(JSON.stringify(have));
-    mon.level = Math.max(+mon.level || 1, maxLv());
+    // Same as 胜率/阵容: battle calc at MAX_LEVEL; UI shows real box level.
+    mon.level = maxLv();
     mon.xp = 0;
     // Empty moves[] would deal 0 damage; fall back to learnset by level.
     if (Array.isArray(mon.moves) && mon.moves.length === 0) delete mon.moves;
@@ -916,13 +917,6 @@
     }
     if (f.kind === 'raid' && (!f.ready || !f.drawn || f.done)) {
       return { off: true, at: Date.now() };
-    }
-    if (f.kind === 'mega') {
-      return {
-        skip: true,
-        reason: '超级团体战用当前 6 人队算胜率；「找阵容」可换更稳的已有宠。成型目标档不适用于此战。',
-        at: Date.now(),
-      };
     }
     if (f.kind === 'candy') {
       return {
