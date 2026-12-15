@@ -1,10 +1,16 @@
 {
   "name": "pokecatch-win-rate",
-  "version": "1.8.8",
+  "version": "1.9.4",
   "private": true,
   "description": "PokeCatch 助手：胜率/练级与闪光、超级石、化石、全收集预测",
   "scripts": {
-    "test": "node --test extension/tests/*.test.mjs"
+    "test": "node --test extension/tests/*.test.mjs",
+    "engine": "node scripts/engine/run.mjs",
+    "offline": "node scripts/engine/server.mjs",
+    "i18n": "node scripts/engine/i18n.mjs"
   },
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "^1.66.0"
+  }
 }

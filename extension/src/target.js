@@ -3,9 +3,10 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const TARGET_PCT = 0.9;
-  /** Owned box fills first; hypos only take leftover slots. */
   const POOL_CAP = 200;
   const CEILING_POOL_CAP = 400;
+  const UPGRADE_RESERVE = 80;
+  const CEILING_UPGRADE_RESERVE = 120;
   const TARGET_CAP_MS = 180000;
   const CEILING_CAP_MS = 360000;
   const CANDS_NORMAL = 80;
@@ -152,15 +153,17 @@
       base.mega && typeof base.mega === 'object'
         ? JSON.parse(JSON.stringify(base.mega))
         : { g: {}, s: {} };
-    mega.g = mega.g || {};
+    mega.g ||= {};
+    mega.s ||= {};
     for (const p of pool || []) {
       const id = p?.mon?.id;
       if (id == null || !isMegaId(id)) continue;
       const key = megaGemKey(id);
       if (!key) continue;
-      const cur = mega.g[key];
+      const stones = p.mon.shiny ? mega.s : mega.g;
+      const cur = stones[key];
       const n = Array.isArray(cur) ? (+cur[0] || 0) + (+cur[1] || 0) : 0;
-      if (n < 1) mega.g[key] = [1, 0];
+      if (n < 1) stones[key] = [1, 0];
     }
     base.mega = mega;
     return base;
@@ -178,7 +181,11 @@
     }
   }
 
-  function gemHeld(gemKey) {
+  function isRaidCapture(id) {
+    return !megaGemKey(id) && N().MegaRaid?.BOSSES?.includes(id);
+  }
+
+  function gemHeld(gemKey, shiny) {
     if (!gemKey) return false;
     try {
       const rec = N().Game.S?.mega || {};
@@ -186,7 +193,7 @@
         Array.isArray(r)
           ? Math.max(0, +r[0] || 0) + Math.max(0, +r[1] || 0)
           : 0;
-      return sum(rec.g?.[gemKey]) > 0 || sum(rec.s?.[gemKey]) > 0;
+      return sum((shiny ? rec.s : rec.g)?.[gemKey]) > 0;
     } catch {
       return false;
     }
@@ -196,9 +203,9 @@
    * Mega 成型难度（超级石）：0 已有石，1 剧情/掉落/物品点，2 超级团体战，
    * 3 地下/对战塔/培育/推币/传说 Mega。读表，不调用会写存档的 Mega.found。
    */
-  function megaStoneTier(megaId) {
+  function megaStoneTier(megaId, shiny = false) {
     const gem = megaGemKey(megaId);
-    if (gem && gemHeld(gem)) return 0;
+    if (gem && gemHeld(gem, shiny)) return 0;
     // Prefer easiest known source (min). Unknown megas default mid.
     let best = Infinity;
     const note = (t) => {
@@ -249,7 +256,7 @@
     return LANES.find((l) => l.id === laneId) || LANES[0];
   }
 
-  function laneAllowsId(lane, id) {
+  function laneAllowsId(lane, id, shiny = false) {
     const mega = isMegaId(id);
     const legend = isLegendId(id) && !mega;
     if (lane === 'ceiling') return true;
@@ -257,7 +264,7 @@
     if (legend) return false;
     if (mega) {
       const max = laneDef(lane).stoneMax ?? 1;
-      return megaStoneTier(id) <= max && regionOk(baseOf(id));
+      return megaStoneTier(id, shiny) <= max && regionOk(baseOf(id));
     }
     return regionOk(baseOf(id));
   }
@@ -296,7 +303,13 @@
     if (pool.length <= n) {
       return pool.map((p) => p.uid || p.mon?.uid).filter(Boolean);
     }
-    return PCWR.chance.pickCandidates(pool, Math.ceil(n / 2), statOf).slice(0, cap);
+    const picks = new Set(PCWR.chance.pickCandidates(pool, Math.ceil(n / 2), statOf));
+    // The two top lists often overlap. Use free slots for upgrades, not duplicates.
+    for (const p of pool) {
+      if (picks.size >= cap) break;
+      if (p.hypo && (p.mega || p.mon.sourceUid)) picks.add(p.uid);
+    }
+    return [...picks].slice(0, cap);
   }
 
   function diagFor(top) {
@@ -322,8 +335,11 @@
   function fitsOk(f, uids, base) {
     let ok = false;
     try {
-      N().Game.sandbox({ ...base, muted: true, road: null }, () => {
-        ok = PCWR.team.fits(f, uids);
+      const G = N().Game;
+      G.sandbox({ ...base, muted: true, road: null }, () => {
+        // A specimen and its hypothetical upgrade cannot occupy two slots.
+        const sources = uids.map(u => G.getMon(u)?.sourceUid ?? u);
+        ok = new Set(sources).size === uids.length && PCWR.team.fits(f, uids);
       });
     } catch {
       ok = false;
@@ -386,10 +402,10 @@
     const byUid = new Map(pool.map((p) => [p.uid, p]));
     const byId = new Map();
     for (const p of pool) {
+      if (!p.owned) continue;
       const id = p.mon?.id;
       if (id == null) continue;
-      const prev = byId.get(id);
-      if (!prev || (p.owned && !prev.owned)) byId.set(id, p);
+      if (!byId.has(id)) byId.set(id, p);
     }
     const G = N().Game;
     const out = [];
@@ -434,21 +450,79 @@
     };
   }
 
-  /**
-   * Owned builds fill the pool first (legends included when they can fight).
-   * Hypos only take leftover slots up to the lane cap.
-   */
+  // Work from max-level copies, never the live BOX. Keep the original build
+  // (including shiny/taste) and a separate identity for each potential change.
+  function* upgradeMons(f, lane, ownedRows, ownedIds) {
+    const maxRank = N().CONFIG?.UNDERGROUND?.RANK_MAX ?? 5;
+    const maxed = new Set();
+    const bases = new Map();
+    for (const { mon } of ownedRows) {
+      if (PCWR.team.rankOf(mon) >= maxRank) maxed.add(PCWR.team.specimenKey(mon));
+      if (!bases.has(mon.id)) bases.set(mon.id, []);
+      bases.get(mon.id).push(mon);
+    }
+    for (const id of megaIds()) {
+      if (ownedIds.has(id)) continue;
+      const base = baseOf(id);
+      const sources = bases.get(base);
+      // A Tuesday capture is a new individual, not a stone evolution. The
+      // required base does not pass its rank, shiny status or taste to it.
+      if (isRaidCapture(id)) {
+        if (laneAllowsId(lane, id) && (ownedIds.has(base) || lane === 'ceiling')) {
+          yield hypoMon(id, f.reg);
+        }
+        continue;
+      }
+      if (!sources) {
+        if (laneAllowsId(lane, id) && (lane === 'ceiling' || !isLegendId(base))) {
+          yield hypoMon(id, f.reg);
+        }
+        continue;
+      }
+      for (const mon of sources) {
+        if (!laneAllowsId(lane, id, mon.shiny)) continue;
+        yield { ...mon, id, uid: `pcwrhypo${++hypoSeq}`, hypo: true, sourceUid: mon.uid };
+      }
+    }
+    for (const { mon } of ownedRows) {
+      const fromRank = PCWR.team.rankOf(mon);
+      if (fromRank >= maxRank) continue;
+      const upgraded = { ...mon, uid: `pcwrhypo${++hypoSeq}`, hypo: true,
+        sourceUid: mon.uid, fromRank, rank: maxRank };
+      if (!maxed.has(PCWR.team.specimenKey(upgraded))) yield upgraded;
+    }
+  }
+
+  function selectUpgrades(rows, limit) {
+    // Score distinct owned builds before choosing one projection per target ID.
+    rows.sort((a, b) => b.value - a.value ||
+      Number(!!b.mon.sourceUid) - Number(!!a.mon.sourceUid) ||
+      (b.mon.fromRank ?? 0) - (a.mon.fromRank ?? 0));
+    const picks = new Map();
+    const mega = rows.find(p => isNewMega(p) && p.mon.sourceUid) || rows.find(isNewMega);
+    const rank = rows.find(p => p.mon.fromRank != null);
+    // Neither category should get crowded out by the other.
+    for (const row of [mega, rank, ...rows]) {
+      if (picks.size >= limit) break;
+      if (row && !picks.has(row.mon.id)) picks.set(row.mon.id, row);
+    }
+    return [...picks.values()].sort((a, b) => b.value - a.value);
+  }
+
+  function isNewMega(p) {
+    return p.hypo && p.mega && p.mon.fromRank == null;
+  }
+
   async function buildTargetPool(f, lane, foes, currentJob) {
     const ownedIds = ownedById();
     const cap = poolCapFor(lane);
-    const pool = [];
+    const reserve = lane === 'ceiling' ? CEILING_UPGRADE_RESERVE : UPGRADE_RESERVE;
     let slice = Date.now();
     const ownedRows = [];
     for (const have of ownedSpecimens()) {
       if (currentJob.stop) throw new Error('stopped');
       const mon = ownedMonForSearch(have);
-      const allowed = PCWR.team.canFight(f, mon);
-      if (!allowed && lane !== 'ceiling') continue;
+      if (!PCWR.team.canFight(f, mon)) continue;
       ownedRows.push(poolRow(lane, mon, foes, true));
       if (Date.now() - slice > 30) {
         await yield0();
@@ -461,37 +535,43 @@
         (b.legend ? 1 : 0) - (a.legend ? 1 : 0) ||
         (b.mega ? 1 : 0) - (a.mega ? 1 : 0),
     );
-    pool.push(...ownedRows.slice(0, cap));
-
-    const haveIds = new Set(ownedRows.map((p) => p.mon.id));
-    if (pool.length < cap) {
-      const ids = [];
-      for (const d of pokeList()) {
-        const id = d.id;
-        if (id == null || haveIds.has(id)) continue;
-        if (d.mega) continue;
-        if (isArtForm(id)) continue;
-        if (!laneAllowsId(lane, id)) continue;
-        ids.push(id);
+    // Keep the legal live baseline within the owned budget, in matchup order.
+    const live = new Set(mapLiveTeamToPool(f, ownedRows));
+    const pool = [];
+    let remaining = cap - reserve - live.size;
+    for (const row of ownedRows) {
+      if (!live.has(row.uid)) {
+        if (remaining <= 0) continue;
+        remaining--;
       }
-      for (const id of megaIds()) {
-        if (haveIds.has(id)) continue;
-        if (laneAllowsId(lane, id) || ownedIds.has(id)) ids.push(id);
+      pool.push(row);
+    }
+    const upgrades = [];
+    for (const mon of upgradeMons(f, lane, ownedRows, ownedIds)) {
+      if (currentJob.stop) throw new Error('stopped');
+      if (PCWR.team.canFight(f, mon)) upgrades.push(poolRow(lane, mon, foes, false));
+      if (Date.now() - slice > 30) {
+        await yield0();
+        slice = Date.now();
       }
-      const seenHypo = new Set();
-      for (const id of ids) {
-        if (currentJob.stop) throw new Error('stopped');
-        if (pool.length >= cap) break;
-        if (seenHypo.has(id)) continue;
-        seenHypo.add(id);
-        const mon = hypoMon(id, f.reg);
-        const allowed = PCWR.team.canFight(f, mon);
-        if (!allowed && lane !== 'ceiling') continue;
-        pool.push(poolRow(lane, mon, foes, false));
-        if (Date.now() - slice > 30) {
-          await yield0();
-          slice = Date.now();
-        }
+    }
+    pool.push(...selectUpgrades(upgrades, cap - pool.length));
+    const seen = new Set(ownedIds.keys());
+    for (const p of pool) seen.add(p.mon.id);
+    let scanned = ownedRows.length + upgrades.length;
+    for (const d of pokeList()) {
+      if (pool.length >= cap) break;
+      if (currentJob.stop) throw new Error('stopped');
+      const id = d.id;
+      if (id == null || seen.has(id) || d.mega || isArtForm(id) || !laneAllowsId(lane, id)) continue;
+      seen.add(id);
+      const mon = hypoMon(id, f.reg);
+      scanned++;
+      if (!PCWR.team.canFight(f, mon)) continue;
+      pool.push(poolRow(lane, mon, foes, false));
+      if (Date.now() - slice > 30) {
+        await yield0();
+        slice = Date.now();
       }
     }
 
@@ -500,7 +580,7 @@
       pool,
       byUid,
       poolSize: pool.length,
-      scanned: ownedRows.length + Math.max(0, pool.length - ownedRows.length),
+      scanned,
     };
   }
 
@@ -513,6 +593,15 @@
     for (const u of uids || []) {
       const m = byUid.get(u);
       if (!m) continue;
+      if (m.hypo && m.fromRank != null && m.rank > m.fromRank) {
+        marks[u] = 'need';
+        gaps.push({
+          id: m.id, name: PCWR.bridge.monName(m.id), mega: isMegaId(m.id),
+          sourceUid: m.sourceUid, fromRank: m.fromRank, rank: m.rank,
+          reason: `升至 ${m.rank} 阶（当前 ${m.fromRank} 阶）`,
+        });
+        continue;
+      }
       if (ownedIds.has(m.id)) {
         marks[u] = 'have';
         continue;
@@ -521,7 +610,12 @@
       const mega = isMegaId(m.id);
       const base = baseOf(m.id);
       if (mega) {
-        const st = megaStoneTier(m.id);
+        const st = megaStoneTier(m.id, m.shiny);
+        if (isRaidCapture(m.id)) {
+          gaps.push({ id: m.id, name: PCWR.bridge.monName(m.id), mega: true,
+            reason: `${ownedIds.has(base) ? '' : '需先获得基础形态，再'}在周二传说超级团体战中捕捉` });
+          continue;
+        }
         stoneHardest = Math.max(stoneHardest, st);
         const stoneName = STONE_TIER_LABEL[st] || '超级石';
         if (ownedIds.has(base) || ownedBases.has(base)) {
@@ -664,11 +758,16 @@
     // Live 一键/当前队: never let hypo search settle below a legal box team.
     const liveMapped = mapLiveTeamToPool(f, pool);
     const liveFilled = liveMapped.length ? fill(liveMapped) : [];
-    // Hard/mid/ceiling: seed top legends/megas so power pets enter early.
+    // Seed a legal Mega instead of relying on an owned-heavy shortlist.
     const powerSeed = [];
-    if (lane.id === 'ceiling' || lane.id === 'hard' || lane.id === 'mid') {
+    if (lane.id !== 'easy') {
       const powers = pool.filter((p) => p.legend || p.mega).slice(0, size);
-      if (powers.length) powerSeed.push(fill(powers.map((p) => p.uid)));
+      const start = powers.map(p => p.uid);
+      if (start.length && fitsOk(f, start, base)) powerSeed.push(fill(start));
+    }
+    if (!powerSeed.length) {
+      const mega = pool.find(p => isNewMega(p) && fitsOk(f, [p.uid], base));
+      if (mega) powerSeed.push(fill([mega.uid]));
     }
     const starts = [
       liveFilled.length ? liveFilled : null,
