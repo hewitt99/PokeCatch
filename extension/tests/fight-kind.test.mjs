@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { pickFloor } from '../../lib/chance.mjs';
 import {
   CANDY_FACTORY,
+  LEG_MEGA_RAID,
   MEGA_RAID,
   candyFactoryOpensWith,
+  legMegaRaidOpensWith,
   megaRaidOpensWith,
   teamSizeFor,
 } from '../../lib/fight-kind.mjs';
@@ -14,12 +16,28 @@ describe('mega raid contract', () => {
     assert.equal(MEGA_RAID.startMethod, 'startZone');
     assert.equal(MEGA_RAID.teamSize, 6);
     assert.equal(MEGA_RAID.usesCurrentTeam, true);
-    assert.equal(MEGA_RAID.hasTargetLane, false);
+    assert.equal(MEGA_RAID.hasTargetLane, true);
     assert.equal(teamSizeFor('mega', {}), 6);
     assert.equal(teamSizeFor('mega', { WORLDBOSS: { TEAM: 6 } }), 6);
     assert.equal(megaRaidOpensWith('startZone', 6), true);
     assert.equal(megaRaidOpensWith('startRaid', 6), false);
     assert.equal(megaRaidOpensWith('startZone', 2), false);
+  });
+});
+
+describe('tuesday legend mega raid contract', () => {
+  it('opens with startZone and a 6-mon zone event team', () => {
+    assert.equal(LEG_MEGA_RAID.kind, 'legmega');
+    assert.equal(LEG_MEGA_RAID.startMethod, 'startZone');
+    assert.equal(LEG_MEGA_RAID.teamSize, 6);
+    assert.equal(LEG_MEGA_RAID.eventTeamKeyPrefix, 'zone:');
+    assert.equal(LEG_MEGA_RAID.usesCurrentTeam, false);
+    assert.equal(LEG_MEGA_RAID.hasTargetLane, true);
+    assert.equal(teamSizeFor('legmega', {}), 6);
+    assert.equal(teamSizeFor('legmega', { TEAM_SIZE: 6 }), 6);
+    assert.equal(legMegaRaidOpensWith('startZone', 6), true);
+    assert.equal(legMegaRaidOpensWith('startRaid', 6), false);
+    assert.equal(legMegaRaidOpensWith('startZone', 2), false);
   });
 });
 

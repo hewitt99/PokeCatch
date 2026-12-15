@@ -5,6 +5,7 @@
 
   let esc = (s) => String(s ?? '');
   let state = {};
+  let infoTipHtml = () => '';
 
   function kindLabel(kind) {
     if (kind === 'single') return '野外单遇掉落';
@@ -54,8 +55,9 @@
       }
       batches += `</div>`;
     }
-    return `<div class="pcwr-pred-h">化石闪光</div>
-      ${res.note ? `<div class="pcwr-pred-meta">${esc(res.note)}</div>` : ''}
+    return `<div class="pcwr-pred-h">化石闪光${
+      res.note ? ` ${infoTipHtml(res.note, '化石说明')}` : ''
+    }</div>
       <div class="pcwr-row"><span class="pcwr-label">下一次闪光化石</span>${esc(next)}</div>
       <div class="pcwr-pred-h">你当前的探险化石</div>
       <div class="pcwr-pred-list">${batches || '<div class="pcwr-row pcwr-dim">现在没有正在进行或待领取的化石</div>'}</div>`;
@@ -82,31 +84,22 @@
       .slice(0, 6)
       .map(
         (h, i) =>
-          `<div class="pcwr-pred-card"><b>自然闪 #${i + 1} · 约 ${h.remaining} 场后</b><div class="pcwr-pred-meta">不吃星桃也会出</div></div>`,
+          `<div class="pcwr-pred-card"><b>自然闪 #${i + 1} · 约 ${h.remaining} 场后</b></div>`,
       )
       .join('');
     const berryRows = (res.berryOnly || [])
       .slice(0, 4)
       .map(
         (h, i) =>
-          `<div class="pcwr-pred-card"><b>星桃专属 #${i + 1} · 约 ${h.remaining} 场后</b><div class="pcwr-pred-meta">只有吃星桃才会闪</div></div>`,
+          `<div class="pcwr-pred-card"><b>星桃专属 #${i + 1} · 约 ${h.remaining} 场后</b></div>`,
       )
       .join('');
+    const shinyExtra = [res.note, res.tip].filter(Boolean).join('\n');
     return `<div class="pcwr-predict">
       ${predictRefreshBar()}
       <div class="pcwr-pred-h">野外闪光 · ${esc(res.regionName || '当前地区')} · ${esc(rateTxt)}${
         berryOn ? ' · 星桃果生效中' : ''
-      }</div>
-      ${
-        res.note
-          ? `<div class="pcwr-pred-meta">${esc(res.note)}</div>`
-          : ''
-      }
-      ${
-        res.tip
-          ? `<div class="pcwr-pred-card"><b>怎么吃星桃</b><div class="pcwr-pred-meta">${esc(res.tip)}</div></div>`
-          : ''
-      }
+      }${shinyExtra ? ` ${infoTipHtml(shinyExtra, '闪光说明')}` : ''}</div>
       <div class="pcwr-row"><span class="pcwr-label">${esc(actualLabel)}</span>${
         actual != null
           ? `下一只闪光大约再打 <span class="pcwr-pct">${actual}</span> 场`
@@ -194,42 +187,38 @@
       s.kind === 'challenge' && farm.now && !s.complete
         ? `<div class="pcwr-actions"><button type="button" class="primary" data-act="goto-event">看胜率</button></div>`
         : '';
+    const grindLines = (s.grind || []).map((g) => {
+      let line = `刷：${g.line}`;
+      if (g.poolLv) line += ` · 路上均Lv.${Math.round(g.poolLv)}`;
+      if (g.best) line += ' · 推荐';
+      if (g.lock) line += ' · 未解锁';
+      return line;
+    });
+    const tipBits = [];
+    if (s.rules) tipBits.push(`条件：${s.rules}`);
+    if (grindLines.length) tipBits.push(grindLines.join('\n'));
+    if (s.grindBest?.why) tipBits.push(`推荐理由：${s.grindBest.why}`);
+    const tip = tipBits.length ? infoTipHtml(tipBits.join('\n'), '超级石说明') : '';
+    const recommend = s.grindBest
+      ? `<div class="pcwr-stone-status">推荐去 ${esc(
+          s.grindBest.place || s.grindBest.line,
+        )}${
+          s.grindBest.remaining != null
+            ? ` · 差 ${s.grindBest.remaining} 次野外`
+            : ''
+        }${
+          s.grindBest.poolLv
+            ? ` · 路上均Lv.${Math.round(s.grindBest.poolLv)}`
+            : ''
+        }</div>`
+      : '';
     return `<div class="pcwr-pred-card${farm.now ? ' pcwr-stone-now' : farm.timeOk ? ' pcwr-stone-soon' : ''}">
-      <div class="pcwr-stone-title"><b>${esc(s.name)}</b>${badge}</div>
+      <div class="pcwr-stone-title"><b>${esc(s.name)}</b>${badge}${tip}</div>
       ${farm.detail ? `<div class="pcwr-stone-status">${esc(farm.detail)}</div>` : ''}
       <div class="pcwr-pred-meta">${esc(kindLabel(s.kind))}${when ? ` · ${esc(when)}` : ''} · ${esc(next)}</div>
-      ${s.rules ? `<div class="pcwr-pred-meta">条件：${esc(s.rules)}</div>` : ''}
       ${!s.complete ? `<div class="pcwr-pred-meta">${esc(own)}</div>` : ''}
       ${where ? `<div class="pcwr-pred-meta">${esc(where)}</div>` : ''}
-      ${
-        (s.grind || [])
-          .map(
-            (g) =>
-              `<div class="pcwr-pred-meta${g.lock ? ' pcwr-dim' : ''}${
-                g.best ? ' pcwr-stone-best' : ''
-              }">刷：${esc(g.line)}${
-                g.poolLv
-                  ? ` · 路上均Lv.${Math.round(g.poolLv)}`
-                  : ''
-              }${g.best ? ' · 推荐' : ''}${g.lock ? ' · 未解锁' : ''}</div>`,
-          )
-          .join('')
-      }
-      ${
-        s.grindBest
-          ? `<div class="pcwr-stone-status">推荐去 ${esc(
-              s.grindBest.place || s.grindBest.line,
-            )}${
-              s.grindBest.remaining != null
-                ? ` · 差 ${s.grindBest.remaining} 次野外`
-                : ''
-            }${
-              s.grindBest.poolLv
-                ? ` · 路上均Lv.${Math.round(s.grindBest.poolLv)}`
-                : ''
-            }（${esc(s.grindBest.why)}）</div>`
-          : ''
-      }
+      ${recommend}
       ${goWin}
     </div>`;
   }
@@ -280,14 +269,16 @@
       pane === 'raid'
         ? '超级团体战：天气开放时才打得成。窗口内可到「活动」页用当前 6 人队算胜率。'
         : '野外 / 地图：可刷优先，再按有效次数';
+    const stonesHeadTip = [res.note, hint].filter(Boolean).join('\n');
     return `<div class="pcwr-predict">
       ${predictRefreshBar()}
-      <div class="pcwr-pred-h">${esc(res.note || '')}</div>
+      <div class="pcwr-pred-h">超级石${
+        stonesHeadTip ? ` ${infoTipHtml(stonesHeadTip, '超级石说明')}` : ''
+      }</div>
       <div class="pcwr-subpanes">
         <button type="button" data-stone-pane="field" class="${pane === 'field' ? 'on' : ''}">野外</button>
         <button type="button" data-stone-pane="raid" class="${pane === 'raid' ? 'on' : ''}">超级团体战</button>
       </div>
-      <div class="pcwr-pred-h">${esc(hint)}</div>
       <div class="pcwr-pred-list">${open.map(stoneCard).join('') || '<div class="pcwr-row pcwr-dim">暂无</div>'}</div>
       <div class="pcwr-pred-h">其它或已集齐</div>
       <div class="pcwr-pred-list">${rest.slice(0, 12).map(stoneCard).join('') || '<div class="pcwr-row pcwr-dim">暂无</div>'}</div>
@@ -329,7 +320,9 @@
       .join('');
     return `<div class="pcwr-predict">
       ${predictRefreshBar()}
-      <div class="pcwr-pred-h">${esc(res.note || '')}</div>
+      <div class="pcwr-pred-h">收集${
+        res.note ? ` ${infoTipHtml(res.note, '收集说明')}` : ''
+      }</div>
       <div class="pcwr-row"><span class="pcwr-label">达成</span>已达成地区 <span class="pcwr-pct">${res.completeCount}</span>/${res.regionCount} · 缺口合计 <span class="pcwr-pct">${res.missingTotal}</span> 种</div>
       <div class="pcwr-pred-list">${rows}</div>
     </div>`;
@@ -339,7 +332,7 @@
     return `<div class="pcwr-predict pcwr-help">
       <div class="pcwr-pred-h">只读：在本地副本上算，不改队伍、不写存档。推荐请到游戏里手动换上。</div>
       <div class="pcwr-pred-card"><b>这场怎么打</b>
-        <div class="pcwr-pred-meta">传说 / 联盟 / 活动。活动里：天气窗超级团体战 → 世界首领 → 今日团体战。掉落在「超级石」，胜率在「活动」。点「计算胜率」用当前队（60 局抽样会抖）。「找阵容」不得弱于当前队。「目标」是假想满级档，可能低于一键优化。</div></div>
+        <div class="pcwr-pred-meta">传说 / 联盟 / 活动。活动里：周二传说超级团体战 → 天气窗超级团体战 → 世界首领 → 今日团体战。掉落在「超级石」，胜率在「活动」。按钮缩略为「胜率 / 阵容 / 目标」：胜率用当前队（60 局抽样会抖）；阵容不得弱于当前队；目标是假想满级档，可能低于一键优化。这三项计算时盒子按满级（默认 100）入算，格子仍显示真实等级。传说与天气超级团体战同样三按钮；传说走 zone 队 + 精英规则，不算捕捉球概率。糖果工厂为「深度 / 阵容」；练级按真实等级。</div></div>
       <div class="pcwr-pred-card"><b>去哪练</b>
         <div class="pcwr-pred-meta">练级：各已开地区取冠军关与最高野外，不限时跑完再按 XP/步比较。打不过的关（胜率过低）不会当推荐。通关后只重打单关。点「重算练级」刷新。</div></div>
       <div class="pcwr-pred-card"><b>下一闪 / 下一石</b>
@@ -376,11 +369,13 @@
     helpHtml(ctx) {
       esc = ctx.esc;
       state = ctx.state;
+      infoTipHtml = ctx.infoTipHtml || (() => '');
       return helpHtml();
     },
     tabHtml(tab, ctx) {
       esc = ctx.esc;
       state = ctx.state;
+      infoTipHtml = ctx.infoTipHtml || (() => '');
       return predictTabHtml(tab);
     },
   };

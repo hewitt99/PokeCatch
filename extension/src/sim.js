@@ -24,9 +24,14 @@
     return f.kind === 'elite';
   }
 
-  /** Catchable legend zone or Elite legend (same Adventure zone pipeline). */
+  /** Tuesday Legendary Mega Raid (a.MegaRaid) — elite-like zone fight. */
+  function isLegMega(f) {
+    return f.kind === 'legmega';
+  }
+
+  /** Catchable legend zone, Elite legend, or Tuesday leg mega. */
   function isLegendArea(f) {
-    return isZone(f) || isEliteLegend(f);
+    return isZone(f) || isEliteLegend(f) || isLegMega(f);
   }
 
   function isEliteLeague(f) {
@@ -35,7 +40,7 @@
 
   /** Elite fights use one-legendary / mega rules like elite leagues. */
   function isEliteRules(f) {
-    return isEliteLeague(f) || isEliteLegend(f);
+    return isEliteLeague(f) || isEliteLegend(f) || isLegMega(f);
   }
 
   function isWbCapture(f) {
@@ -46,8 +51,19 @@
     return f.kind === 'wb' && f.st?.phase === 'shield';
   }
 
-  function isMegaRaid(f) {
+  /** Weather-window MegaChapters (超级团体战). Not a.MegaRaid. */
+  function isWeatherMega(f) {
     return f.kind === 'mega';
+  }
+
+  /** @deprecated Use isWeatherMega — name collided with game a.MegaRaid. */
+  function isMegaRaid(f) {
+    return isWeatherMega(f);
+  }
+
+  /** Elite-style static boss (elite legend or Tuesday leg mega). */
+  function isEliteStyleBoss(f) {
+    return isEliteLegend(f) || isLegMega(f);
   }
 
   /** Elite ✦ is fought as tier V vs shiny. */
@@ -83,8 +99,8 @@
         ];
         return { from: 0, to: 0 };
       }
-      const elite = isEliteLegend(f) ? eliteFightTier(f) : null;
-      const chroma = isEliteLegend(f) && f.tier === 6 ? 1 : 0;
+      const elite = isEliteStyleBoss(f) ? eliteFightTier(f) : null;
+      const chroma = isEliteStyleBoss(f) && f.tier === 6 ? 1 : 0;
       const level = elite ? C.MAX_LEVEL || 100 : z.level;
       const J = C.LEGEND_ZONE;
       const at = {
@@ -217,7 +233,7 @@
   }
 
   function whenOpen(f) {
-    if (isMegaRaid(f)) return null;
+    if (isWeatherMega(f) || isLegMega(f)) return null;
     if (!isLegendArea(f)) return null;
     const N = PCWR.bridge.ns();
     const G = N.Game;
@@ -311,7 +327,7 @@
   }
 
   function trialInSandbox(f, seed, when = null) {
-    if (isMegaRaid(f)) return trialMegaInSandbox(f, seed, when);
+    if (isWeatherMega(f)) return trialMegaInSandbox(f, seed, when);
     const N = PCWR.bridge.ns();
     const G = N.Game;
     const A = N.Adventure;
@@ -339,9 +355,9 @@
         road: null,
         eventTeams: f.team ? { [f.team]: [...team] } : {},
       });
-      // Elite legend rewards only fire for unbeaten tiers; mark beaten so the
+      // Elite / legmega rewards only fire for unbeaten tiers; mark beaten so the
       // sandbox never grants gems/frames/catches (matches upstream btTrial).
-      if (isEliteLegend(f)) {
+      if (isEliteStyleBoss(f)) {
         const id = f.id;
         (S.elite ||= {})[id] = {
           ...S.elite[id],
@@ -478,19 +494,7 @@
         },
       ];
     }
-    if (isMegaRaid(f)) {
-      let id = f.foe;
-      let level = C.MAX_LEVEL || 100;
-      try {
-        const m = N.MegaChapters?.foe?.(f.mch);
-        if (m?.id) {
-          id = m.id;
-          if (m.level) level = m.level;
-        }
-      } catch {}
-      return [{ id, level, boss: true, shiny: !!f.shiny }];
-    }
-    if (isMegaRaid(f)) {
+    if (isWeatherMega(f)) {
       let id = f.foe;
       let level = C.MAX_LEVEL || 100;
       let shiny = !!f.shiny;
@@ -516,13 +520,14 @@
     }
     if (isLegendArea(f)) {
       const z = N.LegendZones.get(f.id);
-      const e = isEliteLegend(f) ? eliteFightTier(f) : 0;
+      const e = isEliteStyleBoss(f) ? eliteFightTier(f) : 0;
       return [
         {
           id: f.foe,
           level: e ? C.MAX_LEVEL || 100 : z?.level || C.MAX_LEVEL,
           boss: true,
           ...(e ? { rank: e, elite: e } : {}),
+          ...(isEliteStyleBoss(f) && f.tier === 6 ? { shiny: true } : {}),
         },
       ];
     }
@@ -559,7 +564,21 @@
     }
   }
 
-  function teamMons(base, mons, team) {
+  function battleCapLevel() {
+    try {
+      return PCWR.bridge.ns().CONFIG?.MAX_LEVEL || 100;
+    } catch {
+      return 100;
+    }
+  }
+
+  /**
+   * Mons for a sandbox fight. Win-rate / 阵容 / 目标 default to MAX_LEVEL (100);
+   * UI still shows real box levels via describeUids. Pass atCap:false for练级.
+   */
+  function teamMons(base, mons, team, opts = {}) {
+    const atCap = opts.atCap !== false;
+    const cap = battleCapLevel();
     const megas = PCWR.bridge.ns().Mega?.byMega || {};
     return [
       ...team
@@ -571,14 +590,20 @@
           delete m.status;
           // Hypos must not carry an empty moves[] from older makeMon copies.
           if (m.hypo) delete m.moves;
+          if (atCap) {
+            m.level = cap;
+            m.xp = 0;
+            if (Array.isArray(m.moves) && m.moves.length === 0) delete m.moves;
+          }
           return m;
         }),
       ...(base.mons || []).filter((m) => m && megas[m.id] && !team.includes(m.uid)),
     ];
   }
 
-  function makePlayer(f, currentJob, base, when) {
+  function makePlayer(f, currentJob, base, when, opts = {}) {
     const { chance } = PCWR;
+    const atCap = opts.atCap !== false;
     const mons = new Map(
       [...(base.mons || [])].filter(Boolean).map((m) => [m.uid, m]),
     );
@@ -594,7 +619,7 @@
         if (currentJob.stop) throw new Error('stopped');
         state ||= JSON.stringify({
           ...base,
-          mons: teamMons(base, mons, team),
+          mons: teamMons(base, mons, team, { atCap }),
           team,
           road: null,
           muted: true,
@@ -753,13 +778,13 @@
     const adv = { ...S.adv, zone: null, league: null, event: null, tower: null };
     if (isLegendArea(f)) {
       const z = N.LegendZones.get(f.id);
-      const e = isEliteLegend(f) ? eliteFightTier(f) : 0;
+      const e = isEliteStyleBoss(f) ? eliteFightTier(f) : 0;
       adv.zone = {
         id: f.id,
         foe: f.foe,
         level: e ? C.MAX_LEVEL || 100 : z?.level,
         ...(e ? { elite: e } : {}),
-        ...(isEliteLegend(f) && f.tier === 6 ? { chroma: 1 } : {}),
+        ...(isEliteStyleBoss(f) && f.tier === 6 ? { chroma: 1 } : {}),
       };
     } else if (isWbCapture(f)) {
       const z = N.LegendZones.get(f.id || f.foe || 493);
@@ -932,7 +957,7 @@
             if (currentJob.stop) throw new Error('stopped');
             state ||= JSON.stringify({
               ...base,
-              mons: teamMons(base, mons, t.mine),
+              mons: teamMons(base, mons, t.mine, { atCap: true }),
               team: [...t.mine],
               road: null,
               muted: true,
@@ -1312,6 +1337,9 @@
     if (f.kind === 'raid') return raidEvaluate(f, opts);
     if (isWbShield(f)) return wbEvaluate(f, opts);
     if (f.kind === 'wb' && !isWbCapture(f)) return { off: true, at: Date.now() };
+    if (isLegMega(f) && (f.off || f.locked || f.done)) {
+      return { off: true, at: Date.now() };
+    }
 
     const { chance } = PCWR;
     const when = whenOpen(f);
@@ -1453,6 +1481,9 @@
     if (f.kind === 'raid') return raidEvaluate(f, { ...opts, currentOnly: true });
     if (isWbShield(f)) return wbEvaluate(f, { ...opts, currentOnly: true });
     if (f.kind === 'wb' && !isWbCapture(f)) return { off: true, at: Date.now() };
+    if (isLegMega(f) && (f.off || f.locked || f.done)) {
+      return { off: true, at: Date.now() };
+    }
 
     const G = PCWR.bridge.ns().Game;
     const when = whenOpen(f);
@@ -1500,7 +1531,9 @@
     baseWithPool,
     isWbShield,
     isWbCapture,
+    isWeatherMega,
     isMegaRaid,
+    isLegMega,
     isEliteRules,
     _setJob: (j) => {
       job = j;

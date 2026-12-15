@@ -924,7 +924,8 @@
       teamUids.map((u) => G.getMon(u)).filter(Boolean),
     );
     const mockJob = job || { stop: false, runs: 0, total: runs };
-    const player = PCWR.sim.makePlayer(f, mockJob, base, null);
+    // 练级 must use real levels (win-rate sims default to Lv.100).
+    const player = PCWR.sim.makePlayer(f, mockJob, base, null, { atCap: false });
     return player.final(teamUids, runs);
   }
 
@@ -1013,7 +1014,7 @@
       ...traineeUids.map((u) => G.getMon(u)).filter(Boolean),
     ];
     const base = baseWithMons(allMons);
-    const player = PCWR.sim.makePlayer(f, job, base, null);
+    const player = PCWR.sim.makePlayer(f, job, base, null, { atCap: false });
 
     let team = fillWithFixed(f, traineeUids, pool, base);
     if (!team.length) return null;

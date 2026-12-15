@@ -338,6 +338,211 @@
     }
   }
 
+  /** Week boss synced for Tuesday Legendary Mega Raid (a.MegaRaid). */
+  function legMegaReady() {
+    try {
+      const MR = PCWR.bridge.ns()?.MegaRaid;
+      if (!MR?.on?.()) return false;
+      const w = MR.week?.();
+      return !!(w && w.boss != null);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Unlocked Tuesday window but Cloud week not synced yet. */
+  function legMegaPending() {
+    try {
+      const MR = PCWR.bridge.ns()?.MegaRaid;
+      if (!MR?.on?.() || !MR.unlocked?.()) return false;
+      if (legMegaReady()) return false;
+      if (MR.closed?.() && !MR.isLocal?.()) return false;
+      return !!(MR.today?.() || MR.isLocal?.());
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Pull this week's MegaRaid boss from Cloud (same as opening Events).
+   * Safe to call often; no-ops when already ready.
+   */
+  async function syncLegMega() {
+    const MR = PCWR.bridge.ns()?.MegaRaid;
+    if (!MR || legMegaReady()) return legMegaReady();
+    try {
+      if (typeof MR.loadWeek === 'function') await MR.loadWeek();
+    } catch {}
+    return legMegaReady();
+  }
+
+  function legMegaLeftLabel(MR, G) {
+    try {
+      const until = MR.weekEnds?.();
+      if (!until) return '';
+      const ms = Math.max(0, until - (G.now?.() || Date.now()));
+      const h = Math.floor(ms / 3600000);
+      const m = Math.floor((ms % 3600000) / 60000);
+      if (h > 0) return `还剩 ${h} 小时 ${m} 分钟`;
+      return `还剩 ${m} 分钟`;
+    } catch {
+      return '';
+    }
+  }
+
+  function legMegaStageLabel(step, chroma) {
+    if (step === 7) return '捕捉';
+    if (step === 6) return chroma === 2 ? '异色捕捉' : '异色';
+    if (step >= 1 && step <= 5) return eliteTierLabel(step, 0);
+    if (step === 0) return '本周已完成';
+    return '';
+  }
+
+  /**
+   * Tuesday Legendary Mega Raid (传说超级团体战).
+   * One card for the current nextStep; sim maps like elite (7→I, 6→✦).
+   */
+  function listLegMegaRaids() {
+    const N = PCWR.bridge.ns();
+    const MR = N.MegaRaid;
+    const G = N.Game;
+    const LZ = N.LegendZones;
+    if (!MR?.on?.()) return [];
+
+    let unlocked = false;
+    let shown = false;
+    try {
+      unlocked = !!MR.unlocked?.();
+    } catch {
+      unlocked = false;
+    }
+    try {
+      shown = !!MR.shown?.();
+    } catch {
+      shown = unlocked;
+    }
+
+    if (!unlocked) {
+      if (!shown) return [];
+      return [
+        {
+          kind: 'legmega',
+          key: 'legmega:locked',
+          team: null,
+          locked: true,
+          off: true,
+          title: '传说超级团体战',
+          subtitle: '未解锁（需卡洛斯通关）',
+        },
+      ];
+    }
+
+    if (!legMegaReady()) return [];
+
+    try {
+      const week = MR.week?.();
+      const bossId = week?.boss;
+      if (bossId == null) return [];
+      const z = MR.zone?.(bossId) || LZ?.get?.(bossId);
+      const reg = z?.region || 'kalos';
+      const place = PCWR.bridge.t(z?.zone || '') || '';
+      const foe = LZ?.eliteFoe?.(z || { id: bossId }) ?? bossId;
+      const name = PCWR.bridge.monName(foe);
+      const left = legMegaLeftLabel(MR, G);
+      const step = +MR.nextStep?.(bossId) || 0;
+      const team = `zone:${bossId}`;
+      const where = PCWR.place.formatWhere({
+        reg,
+        gym: place || '传说超级团体战',
+        extra: [left],
+      });
+
+      if (step === 0) {
+        return [
+          {
+            kind: 'legmega',
+            key: `legmega:${bossId}:done`,
+            id: bossId,
+            reg,
+            foe,
+            team,
+            step: 0,
+            done: true,
+            off: true,
+            title: `传说超级团体战 · ${name}`,
+            subtitle: `${where} · ${legMegaStageLabel(0)}`,
+          },
+        ];
+      }
+
+      let ready = true;
+      let needs = null;
+      try {
+        ready = !!MR.ready?.(bossId);
+      } catch {
+        ready = true;
+      }
+      try {
+        needs = MR.needs?.(bossId) || null;
+      } catch {
+        needs = null;
+      }
+      if (!ready) {
+        const needName = needs != null ? PCWR.bridge.monName(needs) : '基础形态';
+        return [
+          {
+            kind: 'legmega',
+            key: `legmega:${bossId}:base`,
+            id: bossId,
+            reg,
+            foe,
+            team,
+            step,
+            why: 'base',
+            off: true,
+            title: `传说超级团体战 · ${name}`,
+            subtitle: `${where} · 需持有 ${needName}`,
+          },
+        ];
+      }
+
+      let tier = step;
+      let chroma = 0;
+      if (step === 7) {
+        // Game remaps capture → elite I + mcap; win-rate = beat only.
+        tier = 1;
+        chroma = 0;
+      } else if (step === 6) {
+        tier = 6;
+        try {
+          chroma = LZ?.chromaStage?.(bossId) || 2;
+        } catch {
+          chroma = 2;
+        }
+      }
+
+      const stageLab = legMegaStageLabel(step, chroma);
+      return [
+        {
+          kind: 'legmega',
+          key: `legmega:${bossId}:${step}`,
+          id: bossId,
+          reg,
+          foe,
+          team,
+          step,
+          tier,
+          chroma,
+          mcap: step === 7 || step === 6,
+          title: `传说超级团体战 · ${name}`,
+          subtitle: `${where} · ${stageLab}`,
+        },
+      ];
+    } catch {
+      return [];
+    }
+  }
+
   /** Live mega-chapter raids (超级团体战) while the weather window is open. */
   function listMegaRaids() {
     const N = PCWR.bridge.ns();
@@ -581,6 +786,7 @@
 
   function listEvents() {
     return [
+      ...listLegMegaRaids(),
       ...listMegaRaids(),
       ...listWorldBoss(),
       ...listCandyFactory(),
@@ -604,6 +810,7 @@
     listEliteLeagues,
     listLeague,
     listRaids,
+    listLegMegaRaids,
     listMegaRaids,
     listWorldBoss,
     listCandyFactory,
@@ -617,5 +824,8 @@
     candyReady,
     candyPending,
     syncCandy,
+    legMegaReady,
+    legMegaPending,
+    syncLegMega,
   };
 })();

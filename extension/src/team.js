@@ -16,6 +16,7 @@
       // candy: CANDY_RUN.TEAM (lib/fight-kind.mjs CANDY_FACTORY.teamSize)
       if (fight?.kind === 'candy')
         return N.CONFIG?.CANDY_RUN?.TEAM || N.CONFIG?.TEAM_SIZE || 6;
+      // legmega: TEAM_SIZE 6 (lib/fight-kind.mjs LEG_MEGA_RAID.teamSize)
       return N.CONFIG?.TEAM_SIZE || 6;
     } catch {
       return 6;
@@ -23,7 +24,11 @@
   }
 
   function isEliteRules(fight) {
-    return fight?.kind === 'league' || fight?.kind === 'elite';
+    return (
+      fight?.kind === 'league' ||
+      fight?.kind === 'elite' ||
+      fight?.kind === 'legmega'
+    );
   }
 
   function canFight(fight, mon) {
@@ -37,7 +42,11 @@
       return true;
     const N = PCWR.bridge.ns();
     try {
-      if (fight.kind === 'zone' || fight.kind === 'elite') {
+      if (
+        fight.kind === 'zone' ||
+        fight.kind === 'elite' ||
+        fight.kind === 'legmega'
+      ) {
         return N.Game.can(mon, 'zone', fight.id) == null;
       }
       return N.Game.can(mon, 'region', fight.reg) == null;
@@ -91,7 +100,12 @@
         .filter((u) => has(u) && canFight(fight, Game.getMon(u)))
         .slice(0, size);
     }
-    if (fight.kind === 'zone' || fight.kind === 'elite' || fight.kind === 'league') {
+    if (
+      fight.kind === 'zone' ||
+      fight.kind === 'elite' ||
+      fight.kind === 'legmega' ||
+      fight.kind === 'league'
+    ) {
       const own = (S.eventTeams?.[fight.team] || []).filter(
         (u) => has(u) && canFight(fight, Game.getMon(u)),
       );
