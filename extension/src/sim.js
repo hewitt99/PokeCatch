@@ -3,18 +3,59 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const FINAL_RUNS = 60;
-  const SCREEN = 4;
-  const CONFIRM = 24;
-  const CANDS = 10;
+  const SCREEN = 12;
+  const CONFIRM = 36;
+  const CANDS = 80;
   const KEEP = 3;
-  const ROUNDS = 4;
-  const CAP_MS = 30000;
+  const ROUNDS = 8;
+  const CAP_MS = 180000;
+  const SWAP_BATCH = 160;
   const FASTER = 0.97;
   const WAY = new Set(['wild', 'trainer', 'static', 'heal', 'gym']);
 
   let job = null;
 
   const yield0 = () => new Promise((r) => setTimeout(r, 0));
+
+  function clipErr(e) {
+    const msg = String(e?.message || e || 'step failed')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return msg.slice(0, 180);
+  }
+
+  function trialMeta(rs) {
+    const list = rs || [];
+    const bad = list.filter((r) => r && (r.err || r.empty || r.off));
+    const first = bad.find((r) => r.error) || bad[0];
+    const stepped = list.filter((r) => r && +r.steps > 0);
+    const stepMean = stepped.length
+      ? stepped.reduce((s, r) => s + (+r.steps || 0), 0) / stepped.length
+      : 0;
+    let error = '';
+    if (first?.error) error = String(first.error);
+    else if (first?.empty) error = '队伍为空';
+    else if (first?.off) error = '战斗未开始';
+    return {
+      errN: bad.length,
+      error,
+      empty: bad.some((r) => r.empty),
+      off: bad.some((r) => r.off),
+      stepMean,
+    };
+  }
+
+  /** Swap candidates: whole pool up to n, else value-tops union stat-tops capped at n. */
+  function swapCands(pool, n, statOf) {
+    const cap = Math.min(pool.length, n);
+    if (!cap) return [];
+    if (pool.length <= n) {
+      return pool.map((p) => p.uid || p.mon?.uid).filter(Boolean);
+    }
+    return PCWR.chance
+      .pickCandidates(pool, Math.ceil(n / 2), statOf)
+      .slice(0, cap);
+  }
 
   function isZone(f) {
     return f.kind === 'zone';
@@ -147,6 +188,7 @@
           zone: z.id,
           ...(elite ? { elite } : {}),
           ...(chroma ? { chroma, shiny: true } : {}),
+          ...(z.mega ? { where: N.MegaRaid?.PLACE } : {}),
         },
       ];
       return { from: 0, to: adv.nodes.length - 1 };
@@ -280,7 +322,7 @@
       Object.assign(S, { team, road: null });
       // Super raid: Adventure.startZone + current S.team of 6 (lib/fight-kind.mjs).
       if (!A.startZone(f.id)) {
-        return { win: false, prog: 0, off: true };
+        return { win: false, prog: 0, off: true, error: 'startZone 未开始' };
       }
       const nodes = adv.nodes;
       for (let i = 0; i < 20000; i++) {
@@ -292,8 +334,8 @@
         let ev = [];
         try {
           ev = A.step() || [];
-        } catch {
-          return { win: false, prog: 0, steps, err: true };
+        } catch (e) {
+          return { win: false, prog: 0, steps, err: true, error: clipErr(e) };
         }
         steps++;
         const has = (t) => ev.some((e) => e?.type === t);
@@ -355,17 +397,31 @@
         road: null,
         eventTeams: f.team ? { [f.team]: [...team] } : {},
       });
-      // Elite / legmega rewards only fire for unbeaten tiers; mark beaten so the
-      // sandbox never grants gems/frames/catches (matches upstream btTrial).
+      // Elite rewards only fire for unbeaten tiers. Regular elite: mark all
+      // beaten. Legendary Mega Raid (v0.6.245+): ends a fight whose step it is
+      // not at — mark capture done, prior tiers beaten, every reward got
+      // (matches upstream btTrial mraid branch).
       if (isEliteStyleBoss(f)) {
         const id = f.id;
-        (S.elite ||= {})[id] = {
-          ...S.elite[id],
-          r: {
-            t: Math.max(5, ...(N.CONFIG?.ELITE?.TIERS || [])),
-            ats: {},
-          },
-        };
+        const LZ = N.LegendZones;
+        const rec = S.elite?.[id];
+        const tiers = N.CONFIG?.ELITE?.TIERS || [];
+        if (isLegMega(f) && f.tier !== 6) {
+          const fight = eliteFightTier(f);
+          (S.elite ||= {})[id] = {
+            ...rec,
+            mc: { ...rec?.mc, caught: rec?.mc?.caught || 1 },
+            r: { t: Math.max(0, fight - 1), ats: {} },
+            got: Object.fromEntries(
+              tiers.map((x) => [x, LZ?.eliteReward?.(x, id)]),
+            ),
+          };
+        } else {
+          (S.elite ||= {})[id] = {
+            ...rec,
+            r: { t: Math.max(5, ...tiers), ats: {} },
+          };
+        }
       }
       const legs = f.kind === 'gym' ? wayChapters(f) : [null];
       for (const [k, ch] of legs.entries()) {
@@ -384,7 +440,7 @@
           if (!active.length) active = [...(S.team || [])].filter((u) => G.getMon(u));
           adv.league.team = active;
           if (!active.length) {
-            return { win: false, prog: 0, steps, empty: true };
+            return { win: false, prog: 0, steps, empty: true, error: '队伍为空' };
           }
         }
         for (let i = 0; last || adv.node <= to; i++) {
@@ -402,8 +458,8 @@
           let ev = [];
           try {
             ev = A.step() || [];
-          } catch {
-            return { win: false, prog: 0, steps, err: true };
+          } catch (e) {
+            return { win: false, prog: 0, steps, err: true, error: clipErr(e) };
           }
           const has = (t) => ev.some((e) => e?.type === t);
           steps++;
@@ -468,9 +524,13 @@
 
   function trial(f, state, seed, when = null) {
     let r = { win: false, prog: 0 };
-    PCWR.bridge.ns().Game.sandbox(state, () => {
-      r = trialInSandbox(f, seed, when);
-    });
+    try {
+      PCWR.bridge.ns().Game.sandbox(state, () => {
+        r = trialInSandbox(f, seed, when);
+      });
+    } catch (e) {
+      r = { win: false, prog: 0, steps: 0, err: true, error: clipErr(e) };
+    }
     return r;
   }
 
@@ -639,13 +699,15 @@
     play.at = at;
     play.final = async (team, nf) => {
       const rs = await play(team, 1000, nf);
+      const wins = chance.countWins(rs);
       return {
         uids: team,
-        wins: chance.countWins(rs),
+        wins,
         n: nf,
         prog: chance.avgProg(rs),
         steps: chance.avgWonSteps(rs),
-        pct: chance.pct(chance.countWins(rs), nf),
+        pct: chance.pct(wins, nf),
+        ...trialMeta(rs),
       };
     };
     const score = async (team, from, n) => {
@@ -695,29 +757,24 @@
         slice = Date.now();
       }
     }
-    // Keep strongest home and strongest away of each kind separately when both exist.
-    if (includeAway) {
-      const keyOf = (p) => {
-        try {
-          const k = kindOf(p);
-          return k ? `${k}|${p.out ? 'out' : 'home'}` : null;
-        } catch {
-          return null;
-        }
-      };
-      raw.sort((a, b) => b.value - a.value);
-      const keep = new Map();
-      for (const p of raw) {
-        const key = keyOf(p);
-        if (!key) {
-          keep.set(p.uid, p);
-          continue;
-        }
-        if (!keep.has(key)) keep.set(key, p);
+    // One row per build (kind + rank + shiny + taste). Away copies stay separate.
+    const keyOf = (p) => {
+      try {
+        const k = kindOf(p);
+        const spec = PCWR.team.specimenKey(p.mon, k);
+        if (!spec) return p.uid;
+        return includeAway ? `${spec}|${p.out ? 'out' : 'home'}` : spec;
+      } catch {
+        return p.uid;
       }
-      return [...keep.values()].sort((a, b) => b.value - a.value);
+    };
+    raw.sort((a, b) => b.value - a.value);
+    const keep = new Map();
+    for (const p of raw) {
+      const key = keyOf(p) || p.uid;
+      if (!keep.has(key)) keep.set(key, p);
     }
-    return PCWR.chance.dedupeByKind(raw, kindOf);
+    return [...keep.values()].sort((a, b) => b.value - a.value);
   }
 
   /** Clone save and inject away mons so sandbox getMon / fits work. */
@@ -1238,7 +1295,7 @@
     const fits = (t) => fitsInBase(f, t, base);
     const full = fill(seedUids || []);
     const stat = statsMap(pool, f);
-    const cands = chance.pickCandidates(pool, CANDS, (p) => stat.get(p.uid) || 0);
+    const cands = swapCands(pool, CANDS, (p) => stat.get(p.uid) || 0);
 
     let opt = [];
     try {
@@ -1309,7 +1366,7 @@
       }
       currentJob.total = currentJob.runs + next.length * SCREEN + FINAL_RUNS;
       const scored = [];
-      for (const team of next.slice(0, 40)) {
+      for (const team of next.slice(0, SWAP_BATCH)) {
         scored.push({ team, ...(await player.score(team, 0, SCREEN)) });
         tick();
       }
@@ -1513,6 +1570,7 @@
   PCWR.sim = {
     FINAL_RUNS,
     CANDS,
+    trialMeta,
     trial,
     trialInSandbox,
     search,

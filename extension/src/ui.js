@@ -3,6 +3,9 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const PANEL_GEO_KEY = 'pcwr-panel-geo';
+  /** Fixed panel size (no user resize); width = former min. */
+  const PANEL_WIDTH = 480;
+  const PANEL_HEIGHT = 800;
   const FAB_GEO_KEY = 'pcwr-fab-geo';
   const UI_PREF_KEY = 'pcwr-ui-pref';
   const PREDICT_TABS = new Set(['shiny', 'stones', 'dex']);
@@ -450,8 +453,8 @@
     saveJson(PANEL_GEO_KEY, {
       left: r.left,
       top: r.top,
-      width: r.width,
-      height: r.height,
+      width: PANEL_WIDTH,
+      height: PANEL_HEIGHT,
     });
   }
 
@@ -459,13 +462,8 @@
     const geo = loadPanelGeo();
     const maxW = Math.max(360, window.innerWidth - 24);
     const maxH = Math.max(420, window.innerHeight - 24);
-    // Prefer remembered size; bump legacy compact panels to the current floor.
-    let w = geo?.width || 640;
-    let h = geo?.height || 800;
-    if (geo?.width && geo.width < 600) w = 640;
-    if (geo?.height && geo.height < 740) h = 800;
-    w = Math.min(maxW, Math.max(480, w));
-    h = Math.min(maxH, Math.max(480, h));
+    const w = Math.min(maxW, PANEL_WIDTH);
+    const h = Math.min(maxH, PANEL_HEIGHT);
     panel.style.width = `${w}px`;
     panel.style.height = `${h}px`;
     if (geo && Number.isFinite(geo.left) && Number.isFinite(geo.top)) {
@@ -680,7 +678,6 @@
           </div>
         </div>
         <div class="pcwr-body" id="pcwr-body"></div>
-        <div class="pcwr-resize" title="拖拽调整大小" aria-label="调整大小"></div>
       </div>
     `;
     document.documentElement.appendChild(root);
@@ -795,40 +792,6 @@
     });
     head.addEventListener('pointerup', () => {
       drag = null;
-      savePanelGeo(panel);
-    });
-
-    const handle = panel.querySelector('.pcwr-resize');
-    let resize = null;
-    handle.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const r = panel.getBoundingClientRect();
-      resize = {
-        x: e.clientX,
-        y: e.clientY,
-        w: r.width,
-        h: r.height,
-        left: r.left,
-        top: r.top,
-      };
-      handle.setPointerCapture(e.pointerId);
-    });
-    handle.addEventListener('pointermove', (e) => {
-      if (!resize) return;
-      const maxW = window.innerWidth - resize.left - 8;
-      const maxH = window.innerHeight - resize.top - 8;
-      const w = Math.min(maxW, Math.max(480, resize.w + (e.clientX - resize.x)));
-      const h = Math.min(maxH, Math.max(480, resize.h + (e.clientY - resize.y)));
-      panel.style.width = `${w}px`;
-      panel.style.height = `${h}px`;
-      panel.style.left = `${resize.left}px`;
-      panel.style.top = `${resize.top}px`;
-      panel.style.right = 'auto';
-      panel.style.bottom = 'auto';
-    });
-    handle.addEventListener('pointerup', () => {
-      resize = null;
       savePanelGeo(panel);
     });
   }
@@ -1224,7 +1187,11 @@
       if (String(err?.message) !== 'stopped') {
         state.results[key] = {
           ...prev,
-          target: { failed: true, error: String(err?.message || err) },
+          target: {
+            failed: true,
+            key: fight.key,
+            error: String(err?.message || err),
+          },
         };
       }
     } finally {
@@ -1365,6 +1332,10 @@
     }
     if (row.wins == null || row.n == null) return '';
     const cls = row.wins > 0 ? 'pcwr-pct' : 'pcwr-pct zero';
+    const prog =
+      row.wins === 0 && row.prog != null
+        ? ` · 平均进度 ${Math.round((+row.prog || 0) * 1000) / 10}%`
+        : '';
     return (
       `<div class="pcwr-row"><span class="pcwr-label">${label}</span>` +
       `<span class="${cls}">${row.wins}/${row.n}</span>` +
@@ -1372,7 +1343,7 @@
         ? ` <span class="pcwr-label">(${row.pct}%)</span>`
         : '') +
       (row.n
-        ? ` <span class="pcwr-label">· ${row.n} 局抽样</span>`
+        ? ` <span class="pcwr-label">· ${row.n} 局抽样${esc(prog)}</span>`
         : '') +
       `</div>`
     );
@@ -1427,11 +1398,31 @@
       : '';
   }
 
+  function diagLine(diag) {
+    if (!diag) return '';
+    const bits = [
+      diag.prog != null ? `平均进度 ${diag.prog}%` : '',
+      diag.steps != null ? `平均 ${diag.steps} 步` : '',
+      diag.errN ? `异常 ${diag.errN} 局` : '',
+      diag.error || diag.hint || '',
+    ].filter(Boolean);
+    if (!bits.length) return '';
+    return `<div class="pcwr-row"><span class="pcwr-label">诊断</span>${esc(bits.join(' · '))}</div>`;
+  }
+
   function targetLaneBody(lane, fight) {
     if (!lane) return `<div class="pcwr-row">暂无此档结果</div>`;
-    if (lane.shut) return `<div class="pcwr-row">区域关闭</div>`;
-    if (lane.off) return `<div class="pcwr-row">当前不可挑战</div>`;
-    if (lane.none) return `<div class="pcwr-row">候选不足</div>`;
+    if (lane.failed || lane.shut || lane.off || lane.none) {
+      const why =
+        lane.reason ||
+        lane.error ||
+        (lane.shut
+          ? '区域当前关闭'
+          : lane.off
+            ? '当前不可挑战'
+            : '没有可上场的结果');
+      return `<div class="pcwr-row">${esc(why)}</div>` + diagLine(lane.diag);
+    }
     const team = lane.team;
     const badge = lane.ok
       ? `<span class="pcwr-pct">≥90%</span>`
@@ -1444,14 +1435,13 @@
     if (team?.wins != null && team?.n != null) {
       html += ` <span class="pcwr-label">${team.wins}/${team.n}`;
       if (team.pct != null) html += ` (${team.pct}%)`;
+      if (team.wins === 0 && team.prog != null) {
+        html += ` · 平均进度 ${Math.round((+team.prog || 0) * 1000) / 10}%`;
+      }
       html += `</span>`;
     }
     html += ` ${infoTipHtml(laneExplain, '目标档说明')}</div>`;
-    if (lane.diag?.hint) {
-      html += `<div class="pcwr-row"><span class="pcwr-label">诊断</span>平均进度 ${esc(
-        String(lane.diag.prog),
-      )}% ${infoTipHtml(lane.diag.hint, '诊断说明')}</div>`;
-    }
+    html += diagLine(lane.diag);
     html += targetMonsHtml(lane, fight);
     if (lane.stoneHint) {
       html += `<div class="pcwr-row"><span class="pcwr-label">超级石</span>本队最难：${esc(lane.stoneHint)}</div>`;
@@ -1472,9 +1462,12 @@
     if (target.skip) {
       return `<div class="pcwr-row">${esc(target.reason || '此阶段不设胜率目标')}</div>`;
     }
-    if (target.off) return `<div class="pcwr-row">当前不可跑目标阵容</div>`;
+    if (target.off) {
+      return `<div class="pcwr-row">${esc(target.reason || '当前不可跑目标阵容')}</div>`;
+    }
     if (target.failed) {
-      return `<div class="pcwr-row">失败：${esc(target.error || '')}</div>`;
+      const key = target.key ? `${target.key} ` : '';
+      return `<div class="pcwr-row">失败：${esc(key + (target.error || ''))}</div>`;
     }
     const lanes = target.lanes || [];
     if (!lanes.length) return `<div class="pcwr-row">无结果</div>`;
@@ -1519,9 +1512,21 @@
       const row = res?.available || res?.best;
       if (!row) return `<div class="pcwr-row">尚未找阵容</div>`;
       if (res.sameAvail || res.same) {
-        return `<div class="pcwr-row"><span class="pcwr-label">已是可用最优</span></div>` +
+        const zero = row.n > 0 && !row.wins;
+        const prog =
+          zero && row.prog != null
+            ? ` · 平均进度 ${Math.round((+row.prog || 0) * 1000) / 10}%`
+            : '';
+        const label = zero ? '当前盒子里这场没有更高胜率' : '已是可用最优';
+        return (
+          `<div class="pcwr-row"><span class="pcwr-label">${label}</span>` +
+          (zero
+            ? `<span class="pcwr-pct zero">0/${row.n}</span><span class="pcwr-label">${esc(prog)}</span>`
+            : '') +
+          `</div>` +
           monsHtml(row.held || row.uids, fight, { best: true }) +
-          alliesHtml(row, fight, res);
+          alliesHtml(row, fight, res)
+        );
       }
       return (
         scoreHtml('可用最优', row) +

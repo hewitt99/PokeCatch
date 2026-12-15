@@ -171,6 +171,35 @@
     return RANK_ROMAN[r] || (r > 0 ? String(r) : '');
   }
 
+  /** Pokéblock / taste identity. Unknown shapes stringify so distinct builds stay apart. */
+  function tasteKey(mon) {
+    if (!mon) return '';
+    const raw = mon.taste ?? mon.flavor ?? mon.flav ?? null;
+    let taste = '';
+    if (raw && typeof raw === 'object') {
+      taste = Object.keys(raw)
+        .sort()
+        .map((k) => `${k}:${raw[k]}`)
+        .join(',');
+    } else if (raw != null && raw !== '') {
+      taste = String(raw);
+    }
+    const up = mon.up ?? mon.plus ?? mon.boost ?? '';
+    const down = mon.down ?? mon.minus ?? mon.nerf ?? '';
+    return `${taste}|${up}|${down}`;
+  }
+
+  /**
+   * One box row per species-build: kind + rank + shiny + taste.
+   * Identical clones collapse; a higher rank or different taste stays.
+   */
+  function specimenKey(mon, kind) {
+    const k = kind != null ? kind : mon?.id;
+    const rank = rankOf(mon);
+    const shiny = mon?.shiny ? 1 : 0;
+    return `${k}|r${rank}|s${shiny}|${tasteKey(mon)}`;
+  }
+
   function describeUids(uids) {
     const Game = G();
     const owned = new Map(allOwnedMons().map((m) => [m.uid, m]));
@@ -332,6 +361,8 @@
     rankOf,
     fightRank,
     rankLabel,
+    tasteKey,
+    specimenKey,
     RANK_ROMAN,
     awayMap,
     awayWhere,

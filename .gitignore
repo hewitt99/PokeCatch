@@ -10,3 +10,6 @@ node_modules/
 *.key
 dist/
 coverage/
+
+# Personal box dumps (not for the repo)
+box.txt

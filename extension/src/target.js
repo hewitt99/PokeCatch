@@ -3,13 +3,17 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const TARGET_PCT = 0.9;
-  /** Assembly lanes stay lean; ceiling keeps a wide national+mega pool. */
-  const POOL_CAP = 72;
-  const CEILING_POOL_CAP = 220;
-  const TARGET_CAP_MS = 28000;
-  const CEILING_CAP_MS = 45000;
-  const CANDS_NORMAL = 10;
-  const CANDS_CEILING = 28;
+  /** Owned box fills first; hypos only take leftover slots. */
+  const POOL_CAP = 200;
+  const CEILING_POOL_CAP = 400;
+  const TARGET_CAP_MS = 180000;
+  const CEILING_CAP_MS = 360000;
+  const CANDS_NORMAL = 80;
+  const CANDS_CEILING = 80;
+  const SCREEN_N = 12;
+  const CONFIRM_N = 36;
+  const SWAP_ROUNDS = 8;
+  const SWAP_BATCH = 160;
   /** 三档成型（均可含 Mega，按超级石难度）+ 单独天花板。 */
   const LANES = [
     { id: 'easy', label: '易成型', stoneMax: 1 },
@@ -269,6 +273,51 @@
     return map;
   }
 
+  /** Distinct owned builds (kind + rank + shiny + taste), highest level kept. */
+  function ownedSpecimens() {
+    const G = N().Game;
+    const map = new Map();
+    for (const m of PCWR.team.allOwnedMons()) {
+      if (!m?.id) continue;
+      let kind = m.id;
+      try {
+        kind = G.speciesOf?.(m) || G.beingOf?.(m) || m.id;
+      } catch {}
+      const key = PCWR.team.specimenKey(m, kind);
+      const cur = map.get(key);
+      if (!cur || (+m.level || 0) > (+cur.level || 0)) map.set(key, m);
+    }
+    return [...map.values()];
+  }
+
+  function cappedCands(pool, n, statOf) {
+    const cap = Math.min(pool.length, n);
+    if (!cap) return [];
+    if (pool.length <= n) {
+      return pool.map((p) => p.uid || p.mon?.uid).filter(Boolean);
+    }
+    return PCWR.chance.pickCandidates(pool, Math.ceil(n / 2), statOf).slice(0, cap);
+  }
+
+  function diagFor(top) {
+    if (!top || !(top.n > 0)) return null;
+    const prog = Math.round((+top.prog || 0) * 1000) / 10;
+    const steps = Number.isFinite(+top.stepMean) ? Math.round(+top.stepMean) : null;
+    const errN = +top.errN || 0;
+    const error = top.error || '';
+    if (top.wins > 0 && !errN && !error) return null;
+    let hint = error;
+    if (!hint && top.empty) hint = '队伍为空，沙箱没开打';
+    else if (!hint && top.off) hint = '战斗未开始';
+    else if (!hint && prog < 2) hint = '试算几乎没推进（可能未真正开打）';
+    else if (!hint) hint = '有推进但本队未赢下';
+    return { prog, steps, errN, error, empty: !!top.empty, hint };
+  }
+
+  function laneMiss(lane, reason) {
+    return { none: true, lane: lane.id, label: lane.label, reason };
+  }
+
   /** fits() needs Game.getMon; hypos only exist on the search base. */
   function fitsOk(f, uids, base) {
     let ok = false;
@@ -369,78 +418,90 @@
     return isLegendId(id);
   }
 
+  function poolRow(lane, mon, foes, owned) {
+    const id = mon.id;
+    const p = PCWR.sim.parts(mon, foes);
+    return {
+      mon,
+      uid: mon.uid,
+      value: rankValue(lane, id, p.value, owned),
+      matchup: +p.value || 0,
+      hypo: !owned,
+      owned,
+      ownedId: id,
+      legend: monIsLegend(mon),
+      mega: isMegaId(id),
+    };
+  }
+
   /**
-   * Build ranked hypo/owned pool for a lane.
-   * Owned mons always enter (even legends on easy); aspirational rows use max-level hypo.
-   * Ceiling = wide national + mega pool (not “common pets only”).
+   * Owned builds fill the pool first (legends included when they can fight).
+   * Hypos only take leftover slots up to the lane cap.
    */
   async function buildTargetPool(f, lane, foes, currentJob) {
-    const owned = ownedById();
-    const ids = new Set();
-    for (const id of owned.keys()) ids.add(id);
-    for (const d of pokeList()) {
-      const id = d.id;
-      if (id == null) continue;
-      if (d.mega) continue;
-      // Skip stance/cosmetic forms unless already owned (Zen Mode, Blade, …).
-      if (isArtForm(id) && !owned.has(id)) continue;
-      if (!laneAllowsId(lane, id)) continue;
-      ids.add(id);
-    }
-    // All assembly lanes + ceiling may include Mega forms (filtered by stone tier).
-    for (const id of megaIds()) {
-      if (laneAllowsId(lane, id) || owned.has(id)) ids.add(id);
-    }
-
-    const raw = [];
+    const ownedIds = ownedById();
+    const cap = poolCapFor(lane);
+    const pool = [];
     let slice = Date.now();
-    for (const id of ids) {
+    const ownedRows = [];
+    for (const have of ownedSpecimens()) {
       if (currentJob.stop) throw new Error('stopped');
-      const have = owned.get(id);
-      // Owned: real specimen (max-level) so battles match box + 当前队可作种子.
-      // Missing: full-level hypo.
-      const mon = have ? ownedMonForSearch(have) : hypoMon(id, f.reg);
+      const mon = ownedMonForSearch(have);
       const allowed = PCWR.team.canFight(f, mon);
-      // Ceiling still keeps illegal-looking hypos; fits/eliteTeam drop them later.
       if (!allowed && lane !== 'ceiling') continue;
-      const p = PCWR.sim.parts(mon, foes);
-      raw.push({
-        mon,
-        uid: mon.uid,
-        value: rankValue(lane, id, p.value, !!have),
-        matchup: +p.value || 0,
-        hypo: !have,
-        owned: !!have,
-        ownedId: id,
-        legend: monIsLegend(mon),
-        mega: isMegaId(id),
-      });
+      ownedRows.push(poolRow(lane, mon, foes, true));
       if (Date.now() - slice > 30) {
         await yield0();
         slice = Date.now();
       }
     }
-
-    const G = N().Game;
-    const kindOf = (p) => {
-      try {
-        if (PCWR.sim.isEliteRules(f) && G.speciesOf) return G.speciesOf(p.mon);
-        return G.beingOf(p.mon);
-      } catch {
-        return p.mon.id;
-      }
-    };
-    raw.sort(
+    ownedRows.sort(
       (a, b) =>
         b.value - a.value ||
-        (b.owned ? 1 : 0) - (a.owned ? 1 : 0) ||
         (b.legend ? 1 : 0) - (a.legend ? 1 : 0) ||
         (b.mega ? 1 : 0) - (a.mega ? 1 : 0),
     );
-    const deduped = PCWR.chance.dedupeByKind(raw, kindOf);
-    const pool = deduped.slice(0, poolCapFor(lane));
+    pool.push(...ownedRows.slice(0, cap));
+
+    const haveIds = new Set(ownedRows.map((p) => p.mon.id));
+    if (pool.length < cap) {
+      const ids = [];
+      for (const d of pokeList()) {
+        const id = d.id;
+        if (id == null || haveIds.has(id)) continue;
+        if (d.mega) continue;
+        if (isArtForm(id)) continue;
+        if (!laneAllowsId(lane, id)) continue;
+        ids.push(id);
+      }
+      for (const id of megaIds()) {
+        if (haveIds.has(id)) continue;
+        if (laneAllowsId(lane, id) || ownedIds.has(id)) ids.push(id);
+      }
+      const seenHypo = new Set();
+      for (const id of ids) {
+        if (currentJob.stop) throw new Error('stopped');
+        if (pool.length >= cap) break;
+        if (seenHypo.has(id)) continue;
+        seenHypo.add(id);
+        const mon = hypoMon(id, f.reg);
+        const allowed = PCWR.team.canFight(f, mon);
+        if (!allowed && lane !== 'ceiling') continue;
+        pool.push(poolRow(lane, mon, foes, false));
+        if (Date.now() - slice > 30) {
+          await yield0();
+          slice = Date.now();
+        }
+      }
+    }
+
     const byUid = new Map(pool.map((p) => [p.uid, p.mon]));
-    return { pool, byUid, poolSize: pool.length, scanned: raw.length };
+    return {
+      pool,
+      byUid,
+      poolSize: pool.length,
+      scanned: ownedRows.length + Math.max(0, pool.length - ownedRows.length),
+    };
   }
 
   function analyzeGaps(uids, byUid) {
@@ -552,13 +613,20 @@
       });
 
     const when = sim.whenOpen(f);
-    if (Number.isNaN(when)) return { shut: true, lane: lane.id, label: lane.label };
+    if (Number.isNaN(when)) {
+      return {
+        shut: true,
+        lane: lane.id,
+        label: lane.label,
+        reason: '区域当前关闭',
+      };
+    }
 
     const foes = sim.foesOf(f);
     const { pool, byUid } = await buildTargetPool(f, lane.id, foes, currentJob);
     const size = PCWR.team.teamSize(f);
-    if (pool.length < Math.min(1, size)) {
-      return { none: true, lane: lane.id, label: lane.label };
+    if (!pool.length) {
+      return laneMiss(lane, '盒子里没有能上场的宝可梦');
     }
 
     const base = JSON.parse(JSON.stringify(G.S));
@@ -573,7 +641,7 @@
     grantStonesForPool(base, pool);
 
     const player = sim.makePlayer(f, currentJob, base, when);
-    const cands = chance.pickCandidates(pool, candsFor(lane.id), (p) => p.value || 0);
+    const cands = cappedCands(pool, candsFor(lane.id), (p) => p.value || 0);
 
     let opt = [];
     try {
@@ -618,14 +686,16 @@
       seen.add(k);
       unique.push(t);
     }
-    if (!unique.length) return { none: true, lane: lane.id, label: lane.label };
+    if (!unique.length) {
+      return laneMiss(lane, '能上场的个体组不成合法队伍（fits 未通过）');
+    }
 
     const FINAL = sim.FINAL_RUNS;
-    const SCREEN = lane.id === 'ceiling' ? 6 : 4;
-    const CONFIRM = lane.id === 'ceiling' ? 32 : 24;
+    const SCREEN = SCREEN_N;
+    const CONFIRM = CONFIRM_N;
     const FASTER = 0.97;
-    const swapRounds = lane.id === 'ceiling' ? 6 : 4;
-    const swapBatch = lane.id === 'ceiling' ? 64 : 40;
+    const swapRounds = SWAP_ROUNDS;
+    const swapBatch = SWAP_BATCH;
     const liveFinalExtra =
       liveFilled.length && fitsOk(f, liveFilled, base) ? FINAL : 0;
     currentJob.total =
@@ -692,21 +762,10 @@
       tick();
       top = chance.pickFloor(top, asIs, FASTER);
     }
-    const diag =
-      top.wins === 0 && top.n > 0
-        ? {
-            prog: Math.round((+top.prog || 0) * 1000) / 10,
-            empty: false,
-            hint:
-              (+top.prog || 0) < 0.02
-                ? '试算几乎没推进（可能未真正开打）'
-                : '有推进但本队 60 局里未赢下',
-          }
-        : null;
     return packLane(lane, top, byUid, {
       poolSize: pool.length,
       ceiling: lane.id === 'ceiling',
-      diag,
+      diag: diagFor(top),
     });
   }
 
@@ -726,15 +785,26 @@
       });
 
     if (!f.ready || !f.drawn || f.done) {
-      return { off: true, lane: lane.id, label: lane.label };
+      return {
+        off: true,
+        lane: lane.id,
+        label: lane.label,
+        reason: '团体战未开放或已完成',
+      };
     }
     const mineN = C?.MINE || 2;
     const allyN = C?.ALLIES || 2;
     const foes = sim.foesOf(f);
     const { pool, byUid } = await buildTargetPool(f, lane.id, foes, currentJob);
     const offers = f.offers || [];
+    if (!pool.length) return laneMiss(lane, '盒子里没有能上场的宝可梦');
     if (pool.length < mineN || offers.length < allyN) {
-      return { none: true, lane: lane.id, label: lane.label };
+      return laneMiss(
+        lane,
+        pool.length < mineN
+          ? `候选 ${pool.length} 只，不够 ${mineN} 人上场`
+          : '可选同伴不足',
+      );
     }
 
     const ov = new Map(
@@ -820,14 +890,14 @@
     };
 
     const FINAL = sim.FINAL_RUNS;
-    const SCREEN = 4;
-    const CONFIRM = 16;
-    const cands = chance.pickCandidates(pool, candsFor(lane.id), (p) => p.value || 0);
+    const SCREEN = SCREEN_N;
+    const CONFIRM = CONFIRM_N;
+    const cands = cappedCands(pool, candsFor(lane.id), (p) => p.value || 0);
     const seedTeam =
       liveMine.length >= mineN ? liveMine : fillMine([]);
     let best = { team: seedTeam };
     if (best.team.length < mineN) {
-      return { none: true, lane: lane.id, label: lane.label };
+      return laneMiss(lane, '能上场的个体组不成合法队伍（fits 未通过）');
     }
 
     currentJob.total = SCREEN + CONFIRM + FINAL * 2 + 30;
@@ -836,7 +906,7 @@
     tick();
 
     const t0 = Date.now();
-    for (let r = 0; r < 3 && Date.now() - t0 < TARGET_CAP_MS; r++) {
+    for (let r = 0; r < SWAP_ROUNDS && Date.now() - t0 < timeCapFor(lane.id); r++) {
       if (currentJob.stop) throw new Error('stopped');
       const next = [];
       for (let i = 0; i < lead.team.length; i++) {
@@ -848,7 +918,7 @@
       }
       currentJob.total = currentJob.runs + next.length * SCREEN + FINAL;
       let better = null;
-      for (const team of next.slice(0, 24)) {
+      for (const team of next.slice(0, SWAP_BATCH)) {
         const s = await score(team, 0, SCREEN);
         if (!better || s.s > better.s) better = { team, ...s };
         tick();
@@ -873,34 +943,27 @@
     ) {
       const liveRs = await play(liveMine, 1000, FINAL);
       tick();
-      const liveTop = {
-        uids: liveMine,
-        allies: useAllies,
-        wins: liveRs.filter((r) => r.win).length,
-        n: FINAL,
-        pct: chance.pct(liveRs.filter((r) => r.win).length, FINAL),
-        prog: chance.avgProg(liveRs),
-      };
-      const searchTop = {
-        uids: lead.team,
-        allies: useAllies,
-        wins: rs.filter((r) => r.win).length,
-        n: FINAL,
-        pct: chance.pct(rs.filter((r) => r.win).length, FINAL),
-        prog: chance.avgProg(rs),
-      };
-      return packLane(lane, chance.pickFloor(searchTop, liveTop), byUid);
+      const liveTop = scoredRaid(liveMine, liveRs, useAllies);
+      const searchTop = scoredRaid(lead.team, rs, useAllies);
+      const top = chance.pickFloor(searchTop, liveTop);
+      return packLane(lane, top, byUid, { diag: diagFor(top) });
     }
-    const won = rs.filter((r) => r.win);
-    const top = {
-      uids: topTeam,
-      allies: useAllies,
-      wins: won.length,
-      n: FINAL,
-      pct: chance.pct(won.length, FINAL),
-      prog: chance.avgProg(rs),
+    const top = scoredRaid(topTeam, rs, useAllies);
+    return packLane(lane, top, byUid, { diag: diagFor(top) });
+  }
+
+  function scoredRaid(uids, rs, allies) {
+    const wins = (rs || []).filter((r) => r.win).length;
+    const n = (rs || []).length;
+    return {
+      uids,
+      allies,
+      wins,
+      n,
+      pct: PCWR.chance.pct(wins, n),
+      prog: PCWR.chance.avgProg(rs),
+      ...PCWR.sim.trialMeta(rs),
     };
-    return packLane(lane, top, byUid);
   }
 
   async function searchTarget(f, opts = {}) {
@@ -913,10 +976,20 @@
       };
     }
     if (f.kind === 'wb' && !sim.isWbCapture(f)) {
-      return { off: true, at: Date.now() };
+      return {
+        off: true,
+        key: f.key,
+        reason: '世界首领当前阶段不能打胜率',
+        at: Date.now(),
+      };
     }
     if (f.kind === 'raid' && (!f.ready || !f.drawn || f.done)) {
-      return { off: true, at: Date.now() };
+      return {
+        off: true,
+        key: f.key,
+        reason: '团体战未开放或已完成',
+        at: Date.now(),
+      };
     }
     if (f.kind === 'candy') {
       return {
@@ -947,10 +1020,23 @@
           label: lane.label,
           lane: lane.id,
         });
-        const row =
-          f.kind === 'raid'
-            ? await searchLaneRaid(f, lane, { job: currentJob, onProgress })
-            : await searchLaneNormal(f, lane, { job: currentJob, onProgress });
+        let row;
+        try {
+          row =
+            f.kind === 'raid'
+              ? await searchLaneRaid(f, lane, { job: currentJob, onProgress })
+              : await searchLaneNormal(f, lane, { job: currentJob, onProgress });
+        } catch (err) {
+          if (String(err?.message) === 'stopped') throw err;
+          const msg = String(err?.message || err);
+          row = {
+            failed: true,
+            lane: lane.id,
+            label: lane.label,
+            reason: msg,
+            error: msg,
+          };
+        }
         lanes.push(row);
       }
       return {
