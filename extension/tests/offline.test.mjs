@@ -123,32 +123,159 @@ local('offline cold boot: both local clients, reverse-seed replay and untouched 
   }
 });
 
+test('WORKERS env accepts 1–32 and defaults to a small CPU cap', async () => {
+  const { workerCount } = await import('../../scripts/engine/service.mjs');
+  const prev = process.env.WORKERS;
+  try {
+    delete process.env.WORKERS;
+    const n = workerCount();
+    assert.ok(n >= 1 && n <= 4);
+    process.env.WORKERS = '2';
+    assert.equal(workerCount(), 2);
+    process.env.WORKERS = '0';
+    assert.throws(() => workerCount(), /WORKERS/);
+  } finally {
+    if (prev == null) delete process.env.WORKERS;
+    else process.env.WORKERS = prev;
+  }
+});
+
+local('sharded runTrials match single-heap win/prog/steps per seed', async () => {
+  const { openEngine } = await import('../../scripts/engine/runtime.mjs');
+  const primary = await openEngine();
+  const worker = await openEngine();
+  try {
+    const doc = await primary.initialize(sample);
+    const payload = await primary.page.evaluate(async ({ doc, when }) => {
+      const N = window.__pcwrNS;
+      const { makeState } = await import('/state.mjs');
+      const { withSnapshot } = await import('/adapter.mjs');
+      const team = doc.rows.slice(0, 6).map(m => m.uid);
+      const { state, names } = makeState(N, doc, { team });
+      const f = { kind: 'zone', key: 'zone:150', reg: 'kanto', id: 150, foe: 150, team: 'zone:150' };
+      return withSnapshot(N, state, names, 'max', when, () => {
+        const byUid = new Map((state.mons || []).filter(Boolean).map(m => [m.uid, m]));
+        const stateObj = {
+          ...state,
+          mons: PCWR.sim.teamMons(state, byUid, team),
+          team,
+          road: null,
+          muted: true,
+          eventTeams: { [f.team]: [...team] },
+        };
+        const seeds = PCWR.chance.seq(1000, 12);
+        const fight = JSON.parse(JSON.stringify(f));
+        const packed = JSON.stringify(stateObj);
+        return {
+          fight, packed, seeds, when,
+          serial: PCWR.sim.runTrials(fight, packed, seeds, when),
+        };
+      });
+    }, { doc, when: Date.parse(when) });
+    const mid = Math.ceil(payload.seeds.length / 2);
+    const chunks = [payload.seeds.slice(0, mid), payload.seeds.slice(mid)];
+    const pages = [primary.page, worker.page];
+    const batches = await Promise.all(chunks.map((seeds, i) =>
+      pages[i].evaluate(
+        ({ fight, state, seeds: list, when: t }) => PCWR.sim.runTrials(fight, state, list, t),
+        { fight: payload.fight, state: payload.packed, seeds, when: payload.when },
+      )));
+    const parallel = batches.flat().sort((a, b) => a.seed - b.seed);
+    const serial = payload.serial.slice().sort((a, b) => a.seed - b.seed);
+    assert.equal(parallel.length, serial.length);
+    for (let i = 0; i < serial.length; i++) {
+      assert.equal(parallel[i].seed, serial[i].seed);
+      assert.equal(parallel[i].win, serial[i].win);
+      assert.equal(parallel[i].prog, serial[i].prog);
+      assert.equal(parallel[i].steps, serial[i].steps);
+    }
+  } finally {
+    await primary.close();
+    await worker.close();
+  }
+});
+
+local('createService WORKERS=2 manual trials match WORKERS=1', async () => {
+  const prev = process.env.WORKERS;
+  const { createService } = await import('../../scripts/engine/service.mjs');
+  process.env.WORKERS = '1';
+  const probe = createService();
+  let team;
+  try {
+    const doc = await probe('import', { text: sample });
+    team = doc.rows.slice(0, 6).map(m => m.uid);
+    assert.equal(team.length, 6);
+  } finally {
+    await probe.close();
+  }
+  const run = async n => {
+    process.env.WORKERS = String(n);
+    const request = createService();
+    assert.equal(request.workers, n);
+    try {
+      return await request('run', {
+        text: sample,
+        team,
+        fight: 'zone:150',
+        mode: 'manual',
+        level: 'max',
+        when,
+      });
+    } finally {
+      await request.close();
+    }
+  };
+  try {
+    const one = await run(1);
+    const two = await run(2);
+    assert.equal(one.workers, 1);
+    assert.equal(two.workers, 2);
+    assert.equal(one.now.n, 60);
+    assert.equal(two.now.n, 60);
+    assert.equal(one.now.wins, two.now.wins);
+    assert.equal(one.now.trials.length, two.now.trials.length);
+    for (let i = 0; i < one.now.trials.length; i++) {
+      assert.equal(two.now.trials[i].seed, one.now.trials[i].seed);
+      assert.equal(two.now.trials[i].win, one.now.trials[i].win);
+      assert.equal(two.now.trials[i].prog, one.now.trials[i].prog);
+      assert.equal(two.now.trials[i].steps, one.now.trials[i].steps);
+    }
+  } finally {
+    if (prev == null) delete process.env.WORKERS;
+    else process.env.WORKERS = prev;
+  }
+});
+
 local('nine modes settle, or report illegal inputs; recommendation respects held and away', async () => {
   const { createService } = await import('../../scripts/engine/service.mjs');
   const request = createService();
-  const { fights } = await request('info');
-  const team = [4,5,6,7,9,11];
-  for (const fight of ['zone:150','elite:150:1','gym:13','league:kanto:1','legmega:73821:7',
-    'mega:slowbronite','raid:kanto','wb:shield','wb:capture','candy']) {
-    const f = fights.find(x => x.key === fight);
-    const input = { text: sample, team: team.slice(0, f.size), fight, snapshot: f.template };
-    const before = structuredClone(input);
-    const { now } = await request('run', input).catch(e => assert.fail(`${fight}: ${e.message}`));
-    assert.deepEqual(input, before);
-    if (fight === 'wb:shield') assert.ok(now.damage > 0);
-    else if (fight === 'candy') assert.ok(now.n === 40 && now.depth > 0);
-    else assert.equal(now.n, 60);
+  try {
+    const { fights } = await request('info');
+    const team = [4, 5, 6, 7, 9, 11];
+    for (const fight of ['zone:150', 'elite:150:1', 'gym:13', 'league:kanto:1', 'legmega:73821:7',
+      'mega:slowbronite', 'raid:kanto', 'wb:shield', 'wb:capture', 'candy']) {
+      const f = fights.find(x => x.key === fight);
+      const input = { text: sample, team: team.slice(0, f.size), fight, snapshot: f.template };
+      const before = structuredClone(input);
+      const { now } = await request('run', input).catch(e => assert.fail(`${fight}: ${e.message}`));
+      assert.deepEqual(input, before);
+      if (fight === 'wb:shield') assert.ok(now.damage > 0);
+      else if (fight === 'candy') assert.ok(now.n === 40 && now.depth > 0);
+      else assert.equal(now.n, 60);
+    }
+    const input = { text: sample, team: [4], mode: 'search', fight: 'zone:150', when,
+      snapshot: { away: ['box5'] }, extra: 3, level: 'real' };
+    const { now, available, owned, extra } = await request('run', input);
+    assert.deepEqual(now.team.map(m => m.uid), ['box4']);
+    assert.ok(!available.team.some(m => m.away));
+    assert.ok(available.wins >= now.wins && owned.wins >= available.wins);
+    assert.equal(extra.n, 3);
+    assert.equal(extra.trials[0].seed, 2000);
+    await assert.rejects(request('run', { ...input, team: [4, 4] }), /重复/);
+    await assert.rejects(request('run', { ...input, team: [5] }), /外出/);
+  } finally {
+    await request.close();
   }
-  const input = { text: sample, team: [4], mode: 'search', fight: 'zone:150', when,
-    snapshot: { away: ['box5'] }, extra: 3, level: 'real' };
-  const { now, available, owned, extra } = await request('run', input);
-  assert.deepEqual(now.team.map(m => m.uid), ['box4']);
-  assert.ok(!available.team.some(m => m.away));
-  assert.ok(available.wins >= now.wins && owned.wins >= available.wins);
-  assert.equal(extra.n, 3);
-  assert.equal(extra.trials[0].seed, 2000);
-  await assert.rejects(request('run', { ...input, team: [4,4] }), /重复/);
-  await assert.rejects(request('run', { ...input, team: [5] }), /外出/);
 });
 
 local('local BOX: file, drop, paste, invalid replacement, cancellation and CLI parity', async () => {

@@ -15,7 +15,28 @@
 
   let job = null;
 
-  const yield0 = () => new Promise((r) => setTimeout(r, 0));
+  /** Offline host skips setTimeout churn; extension keeps a UI breathe. */
+  const yield0 = () =>
+    PCWR.host?.offline
+      ? Promise.resolve()
+      : new Promise((r) => setTimeout(r, 0));
+
+  function cloneState(value) {
+    try {
+      return structuredClone(value);
+    } catch {
+      return JSON.parse(JSON.stringify(value));
+    }
+  }
+
+  /** Run seeds sequentially on this heap. Host mapTrials may call this on workers. */
+  function runTrials(f, state, seeds, when = null) {
+    const base = typeof state === 'string' ? JSON.parse(state) : state;
+    return (seeds || []).map((seed) => {
+      const r = trial(f, cloneState(base), seed, when);
+      return { seed, ...r };
+    });
+  }
 
   function clipErr(e) {
     const msg = String(e?.message || e || 'step failed')
@@ -673,19 +694,51 @@
     const at = async (team, seeds) => {
       const key = team.join();
       const rs = runs.get(key) || runs.set(key, []).get(key);
-      let state = null;
-      for (const i of seeds) {
-        if (rs[i]) continue;
-        if (currentJob.stop) throw new Error('stopped');
-        state ||= JSON.stringify({
-          ...base,
-          mons: teamMons(base, mons, team, { atCap }),
-          team,
-          road: null,
-          muted: true,
-          eventTeams: f.team ? { [f.team]: [...team] } : {},
+      const missing = seeds.filter((i) => rs[i] == null);
+      if (!missing.length) return seeds.map((i) => rs[i]);
+      if (currentJob.stop) throw new Error('stopped');
+      const stateObj = {
+        ...base,
+        mons: teamMons(base, mons, team, { atCap }),
+        team,
+        road: null,
+        muted: true,
+        eventTeams: f.team ? { [f.team]: [...team] } : {},
+      };
+      // Host fans seeds to other Chromium heaps; never evaluate back on this page.
+      // Weather megas need WEATHER.force; world-boss capture needs
+      // WorldBoss.useSource; Tuesday legmega needs MegaRaid.force + Clock.now.
+      // Those hooks live on the page that loaded the scenario, so those
+      // trials stay on this heap (workers otherwise report false 0%).
+      const shardOk = !isWeatherMega(f) && !isWbCapture(f) && !isLegMega(f);
+      if (
+        typeof PCWR.host?.mapTrials === 'function' &&
+        missing.length > 1 &&
+        shardOk
+      ) {
+        const rows = await PCWR.host.mapTrials({
+          fight: JSON.parse(JSON.stringify(f)),
+          state: JSON.stringify(stateObj),
+          seeds: missing,
+          when,
         });
-        rs[i] = trial(f, JSON.parse(state), i, when);
+        if (currentJob.stop) throw new Error('stopped');
+        for (const row of rows || []) {
+          const seed = row.seed;
+          const { seed: _s, ...result } = row;
+          rs[seed] = result;
+          currentJob.runs++;
+        }
+        for (const i of missing) {
+          if (rs[i] == null) {
+            throw new Error(`并行试跑缺少种子 ${i}`);
+          }
+        }
+        return seeds.map((i) => rs[i]);
+      }
+      for (const i of missing) {
+        if (currentJob.stop) throw new Error('stopped');
+        rs[i] = trial(f, cloneState(stateObj), i, when);
         currentJob.runs++;
         if (Date.now() - slice > 30) {
           await yield0();
@@ -1583,6 +1636,7 @@
     fillTeam,
     teamMons,
     makePlayer,
+    runTrials,
     raidTrial,
     buildPool,
     annotateAway,

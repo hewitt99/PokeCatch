@@ -89,6 +89,9 @@ async function evaluate(N, task, version, progress, { state, names, out, warning
   if (extra && special) throw new Error('本活动使用专属统计，暂不支持额外复核');
   if (extra && !team.length && mode === 'target') throw new Error('目标模式额外复核需要手选队');
   if (mode === 'target' && (f.kind === 'candy' || PCWR.sim.isWbShield(f))) throw new Error('本场无胜率目标档');
+  if (mode === 'recommend' && (f.kind === 'candy' || PCWR.sim.isWbShield(f))) {
+    throw new Error('本场不跑推荐阵容');
+  }
   if (f.kind !== 'candy' && !PCWR.sim.isWbShield(f)) result.seeds = [1000, 1059];
   return withSnapshot(N, state, names, level, when, async (ns, check) => {
     // findFight groups only the currently visible entries. A manual scenario
@@ -127,6 +130,37 @@ async function evaluate(N, task, version, progress, { state, names, out, warning
         gaps: lane.gaps?.map(g => `${g.name}：${g.reason}`),
         ...present(lane.team, lane.byUid),
       }));
+    } else if (mode === 'recommend') {
+      const raw = await PCWR.recommend.searchRecommend(f, {
+        ...opts,
+        excludeIds: task.excludeIds,
+      });
+      const excludeIds = raw.excludeIds || task.excludeIds || [];
+      result.excludeIds = excludeIds;
+      if (raw.none || raw.skip || raw.off || raw.shut) {
+        result.recommend = {
+          none: !!raw.none,
+          skip: !!raw.skip,
+          off: !!raw.off,
+          shut: !!raw.shut,
+          reason: raw.reason || (raw.none ? '禁用后无合法候选' : '无推荐结果'),
+          excludeIds,
+        };
+      } else {
+        const top = ensureResult(raw);
+        result.recommend = {
+          ...present(top.team, top.byUid),
+          rank: top.rank,
+          label: top.label,
+          subLabel: top.subLabel,
+          excludeIds,
+          gaps: (top.gaps || []).map((g) =>
+            typeof g === 'string'
+              ? g
+              : `${g.name}${g.mega ? '（Mega）' : ''}：${g.reason}`,
+          ),
+        };
+      }
     }
     if (extra) {
       const selected = team.length ? team : result.available?.team.map(m => m.uid);

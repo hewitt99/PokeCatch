@@ -48,6 +48,8 @@
     panes: {},
     /** Per-fight target lane id when pane=target */
     targetLane: {},
+    /** Per-fight banned species ids for recommend re-run */
+    excludeByFight: {},
     /** Expanded region keys on 收集 tab */
     dexOpen: {},
     /** 超级石子页：field | raid */
@@ -84,8 +86,15 @@
       state.results = { ...results, ...state.results };
       state.cacheMeta = { ...meta, ...state.cacheMeta };
       for (const [key, row] of Object.entries(state.results)) {
+        if (
+          row.recommend?.excludeIds &&
+          !Object.prototype.hasOwnProperty.call(state.excludeByFight, key)
+        ) {
+          state.excludeByFight[key] = [...row.recommend.excludeIds];
+        }
         if (!state.panes[key]) {
-          if (row.target) state.panes[key] = 'target';
+          if (row.recommend) state.panes[key] = 'recommend';
+          else if (row.target) state.panes[key] = 'target';
           else if (row.dual || (row.available && row.owned)) state.panes[key] = 'avail';
           else state.panes[key] = 'now';
         }
@@ -125,30 +134,46 @@
       if (!fight) continue;
       const meta = state.cacheMeta[key];
       if (!meta) continue;
-      for (const kind of ['chance', 'best', 'target']) {
+      for (const kind of ['chance', 'best', 'target', 'recommend']) {
         if (!meta[kind]?.fp) continue;
-        const live = PCWR.cache.fingerprint(kind, fight);
+        const live = PCWR.cache.fingerprint(
+          kind,
+          fight,
+          kind === 'recommend'
+            ? {
+                excludeIds:
+                  state.excludeByFight[key] ||
+                  state.results[key]?.recommend?.excludeIds,
+              }
+            : {},
+        );
         if (!live || meta[kind].fp === live) continue;
         delete meta[kind];
         if (kind === 'target') {
           if (state.results[key]) delete state.results[key].target;
+        } else if (kind === 'recommend') {
+          if (state.results[key]) delete state.results[key].recommend;
         } else {
           const target = state.results[key]?.target;
+          const recommend = state.results[key]?.recommend;
           const other = kind === 'best' ? 'chance' : 'best';
           const otherHit =
             meta[other] && PCWR.cache.get(key, other)?.fp === meta[other].fp
               ? PCWR.cache.get(key, other)
               : null;
           if (otherHit) {
-            state.results[key] = { ...otherHit.payload, target };
-          } else if (target) {
-            state.results[key] = { target };
+            state.results[key] = { ...otherHit.payload, target, recommend };
+          } else if (target || recommend) {
+            state.results[key] = {
+              ...(target ? { target } : {}),
+              ...(recommend ? { recommend } : {}),
+            };
           } else {
             delete state.results[key];
           }
         }
       }
-      if (meta && !meta.chance && !meta.best && !meta.target) {
+      if (meta && !meta.chance && !meta.best && !meta.target && !meta.recommend) {
         delete state.cacheMeta[key];
       }
       if (state.results[key] && !Object.keys(state.results[key]).length) {
@@ -232,10 +257,14 @@
         lanes.find((l) => l.lane === 'mid')?.lane ||
         lanes[0]?.lane ||
         state.targetLane[key];
+    } else if (kind === 'recommend') {
+      state.results[key] = { ...prev, recommend: hit.payload };
+      state.panes[key] = 'recommend';
     } else {
       state.results[key] = {
         ...hit.payload,
         target: prev.target,
+        recommend: prev.recommend,
       };
       if (kind === 'best') {
         const res = hit.payload;
@@ -851,6 +880,33 @@
     if (!e.target.closest('.pcwr-tip-wrap')) {
       closeOpenTips(panel);
     }
+    const banBtn = e.target.closest('[data-ban-id],[data-ban-clear],[data-ban-rerun]');
+    if (banBtn) {
+      e.preventDefault();
+      const fightKey =
+        banBtn.dataset.banKey ||
+        banBtn.closest('.pcwr-fight')?.dataset?.key;
+      if (banBtn.dataset.banClear != null && fightKey) {
+        state.excludeByFight[fightKey] = [];
+        render();
+        return;
+      }
+      if (banBtn.dataset.banRerun != null && fightKey) {
+        runRecommend(fightKey, true);
+        return;
+      }
+      if (banBtn.dataset.banId != null && fightKey) {
+        const id = Math.floor(+banBtn.dataset.banId);
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        const list = [...(state.excludeByFight[fightKey] || [])];
+        const i = list.indexOf(id);
+        if (i >= 0) list.splice(i, 1);
+        else if (list.length < 64) list.push(id);
+        state.excludeByFight[fightKey] = list;
+        render();
+        return;
+      }
+    }
     const mon = e.target.closest('.pcwr-mon');
     if (mon?.dataset?.name) {
       e.preventDefault();
@@ -858,7 +914,7 @@
       return;
     }
     const t = e.target.closest(
-      '[data-act],[data-tab],[data-event-filter],[data-calc],[data-best],[data-target],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
+      '[data-act],[data-tab],[data-event-filter],[data-calc],[data-best],[data-target],[data-recommend],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
     );
     if (!t) return;
     if (t.dataset.tab) {
@@ -971,6 +1027,7 @@
       if (kind === 'chance') runCalc(key, false, true);
       else if (kind === 'best') runCalc(key, true, true);
       else if (kind === 'target') runTarget(key, true);
+      else if (kind === 'recommend') runRecommend(key, true);
       return;
     }
     if (t.dataset.calc) {
@@ -983,6 +1040,10 @@
     }
     if (t.dataset.target) {
       runTarget(t.dataset.target, false);
+      return;
+    }
+    if (t.dataset.recommend) {
+      runRecommend(t.dataset.recommend, false);
     }
   }
 
@@ -1001,6 +1062,7 @@
       }
     }
     const prevTarget = state.results[key]?.target;
+    const prevRecommend = state.results[key]?.recommend;
     state.progress = { key, runs: 0, total: 0 };
     render();
     const onProgress = (p) => {
@@ -1017,7 +1079,11 @@
       const res = findBest
         ? await PCWR.sim.search(fight, { onProgress })
         : await PCWR.sim.chanceOnly(fight, { onProgress });
-      state.results[key] = prevTarget ? { ...res, target: prevTarget } : res;
+      state.results[key] = {
+        ...res,
+        ...(prevTarget ? { target: prevTarget } : {}),
+        ...(prevRecommend ? { recommend: prevRecommend } : {}),
+      };
       if (findBest) {
         state.panes[key] =
           res.ownedDiffers && !res.sameAvail
@@ -1191,6 +1257,82 @@
             failed: true,
             key: fight.key,
             error: String(err?.message || err),
+          },
+        };
+      }
+    } finally {
+      state.progress = null;
+      render();
+    }
+  }
+
+  function excludeIdsFor(key) {
+    const list = state.excludeByFight[key];
+    if (Array.isArray(list)) return list;
+    const fromResult = state.results[key]?.recommend?.excludeIds;
+    return Array.isArray(fromResult) ? [...fromResult] : [];
+  }
+
+  async function runRecommend(key, force = false) {
+    const fight = PCWR.fights.findFight(key);
+    if (!fight || PCWR.sim.busy()) return;
+    ensureCacheHydrated();
+    const excludeIds = excludeIdsFor(key);
+    state.excludeByFight[key] = [...excludeIds];
+    const fp =
+      PCWR.cache?.fingerprint?.('recommend', fight, { excludeIds }) || '';
+    if (!force && PCWR.cache) {
+      const hit = PCWR.cache.get(key, 'recommend');
+      if (hit && hit.fp === fp) {
+        applyCachedPayload(key, 'recommend', hit);
+        if (hit.payload?.excludeIds) {
+          state.excludeByFight[key] = [...hit.payload.excludeIds];
+        }
+        render();
+        return;
+      }
+    }
+    const prev = state.results[key] || {};
+    state.progress = { key, runs: 0, total: 0, label: '推荐' };
+    render();
+    const onProgress = (p) => {
+      state.progress = {
+        key,
+        runs: p.runs || 0,
+        total: p.total || 0,
+        pct: p.pct,
+        label: p.label || '推荐',
+      };
+      updateProgressRow();
+    };
+    try {
+      const recommend = await PCWR.recommend.searchRecommend(fight, {
+        onProgress,
+        excludeIds,
+      });
+      state.results[key] = { ...prev, recommend };
+      state.panes[key] = 'recommend';
+      if (recommend?.excludeIds) {
+        state.excludeByFight[key] = [...recommend.excludeIds];
+      }
+      const liveFp =
+        PCWR.cache?.fingerprint?.('recommend', fight, {
+          excludeIds: recommend?.excludeIds || excludeIds,
+        }) || fp;
+      PCWR.cache?.set?.(key, 'recommend', liveFp, recommend);
+      setCacheMeta(key, 'recommend', liveFp, Date.now());
+      PCWR.bridge.exposeDebug({
+        lastRecommend: { key, recommend, cached: false },
+      });
+    } catch (err) {
+      if (String(err?.message) !== 'stopped') {
+        state.results[key] = {
+          ...prev,
+          recommend: {
+            failed: true,
+            key: fight.key,
+            error: String(err?.message || err),
+            excludeIds,
           },
         };
       }
@@ -1489,6 +1631,147 @@
     return html;
   }
 
+  function recommendBanBarHtml(fight, busy) {
+    const key = fight.key;
+    const bans = excludeIdsFor(key);
+    if (!bans.length) return '';
+    const names = bans
+      .map((id) => {
+        const mon = Object.values(state.results[key]?.recommend?.byUid || {}).find(
+          (m) => m && Math.floor(+m.id) === id,
+        );
+        return mon?.name || PCWR.bridge.monName?.(id) || `#${id}`;
+      })
+      .join('、');
+    return (
+      `<div class="pcwr-row pcwr-ban-bar">` +
+      `<span class="pcwr-label">已禁用：${esc(names)}</span>` +
+      `<button type="button" class="ghost" data-ban-clear="" data-ban-key="${esc(key)}" ${
+        busy ? 'disabled' : ''
+      }>清空</button>` +
+      `<button type="button" data-ban-rerun="" data-ban-key="${esc(key)}" ${
+        busy ? 'disabled' : ''
+      }>按禁用重推</button>` +
+      `</div>`
+    );
+  }
+
+  function recommendMonsHtml(rec, fight, busy) {
+    const size = PCWR.team.teamSize(fight);
+    const uids = rec.team?.uids || [];
+    const bans = new Set(excludeIdsFor(fight.key));
+    const cells = [];
+    for (let i = 0; i < size; i++) {
+      const u = uids[i];
+      if (!u) continue;
+      const m = rec.byUid?.[u];
+      if (!m) continue;
+      const banned = bans.has(Math.floor(+m.id));
+      const rankNote = m.rankLabel ? ` · 等阶 ${m.rankLabel}` : '';
+      const tip = `${m.name}${m.mega ? ' · Mega' : ''}${m.need ? ' · 缺' : ''}${rankNote} · Lv.${m.level}`;
+      const cls = [
+        'pcwr-mon',
+        m.mega ? 'mega' : '',
+        m.need ? 'need' : '',
+        m.rank ? 'ranked' : '',
+        banned ? 'banned' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      cells.push(
+        `<span class="pcwr-mon-wrap${banned ? ' banned' : ''}">` +
+          `<span class="${cls}" tabindex="0" role="button" data-name="${esc(m.name)}" data-tip="${esc(tip)}" data-sprite="${esc(m.sprite)}" title="${esc(tip)}（点击复制）">` +
+          `<img src="${esc(m.sprite)}" alt="" loading="lazy" />` +
+          (m.need ? `<span class="tag need">缺</span>` : '') +
+          (m.mega && !m.need ? `<span class="tag mega">M</span>` : '') +
+          (m.rankLabel
+            ? `<span class="tag rank">${esc(m.rankLabel)}</span>`
+            : '') +
+          `<span class="lv">${m.level}</span>` +
+          `<span class="nm">${esc(m.name)}</span>` +
+          `</span>` +
+          `<button type="button" class="pcwr-ban${banned ? ' on' : ''}" data-ban-id="${esc(
+            String(m.id),
+          )}" data-ban-key="${esc(fight.key)}" title="${
+            banned ? '从禁用名单移除' : '加入禁用名单（不自动重跑）'
+          }" ${busy ? 'disabled' : ''}>${banned ? '已禁' : '禁用'}</button>` +
+          `</span>`,
+      );
+    }
+    const few =
+      cells.length <= 2 ? ' few' : cells.length <= 3 ? ' mid' : '';
+    return cells.length
+      ? `<div class="pcwr-mons best${few}">${cells.join('')}</div>`
+      : '';
+  }
+
+  function recommendPaneHtml(fight, rec) {
+    const busy = !!state.progress;
+    const banBar = recommendBanBarHtml(fight, busy);
+    if (!rec) {
+      return banBar + `<div class="pcwr-row">尚未计算推荐</div>`;
+    }
+    if (rec.skip) {
+      return (
+        banBar +
+        `<div class="pcwr-row">${esc(rec.reason || '此阶段不跑推荐')}</div>`
+      );
+    }
+    if (rec.off) {
+      return (
+        banBar +
+        `<div class="pcwr-row">${esc(rec.reason || '当前不可跑推荐')}</div>`
+      );
+    }
+    if (rec.shut) {
+      return banBar + `<div class="pcwr-row">区域当前关闭，稍后才能模拟</div>`;
+    }
+    if (rec.none) {
+      return (
+        banBar +
+        `<div class="pcwr-row">${esc(rec.reason || '假想个体组不成合法队伍')}</div>`
+      );
+    }
+    if (rec.failed) {
+      const key = rec.key ? `${rec.key} ` : '';
+      return (
+        banBar +
+        `<div class="pcwr-row">失败：${esc(key + (rec.error || ''))}</div>`
+      );
+    }
+    const team = rec.team;
+    if (!team?.uids?.length) {
+      return banBar + `<div class="pcwr-row">无结果</div>`;
+    }
+    const stable =
+      team.n > 0 && team.wins / team.n >= 1 - 1e-9
+        ? `<span class="pcwr-pct">稳赢 ${team.wins}/${team.n}</span>`
+        : `<span class="pcwr-pct zero">${team.wins ?? 0}/${team.n ?? 0}${
+            team.pct != null ? ` (${team.pct}%)` : ''
+          }</span>`;
+    const explain =
+      '推荐阵容：全图鉴假想满级，含 Mega / 异色 Mega，不计口味；等阶由低到高，找到定稿 60/60 稳赢的最低档即停。结果可禁精灵后重推。';
+    let html = banBar;
+    html += `<div class="pcwr-row">${stable}`;
+    if (rec.rank != null) {
+      html += ` <span class="pcwr-label">· ${rec.rank} 阶起稳</span>`;
+    }
+    html += ` ${infoTipHtml(explain, '推荐说明')}</div>`;
+    if (rec.subLabel) {
+      html += `<div class="pcwr-row"><span class="pcwr-label">${esc(rec.subLabel)}</span></div>`;
+    }
+    html += recommendMonsHtml(rec, fight, busy);
+    if (rec.gaps?.length) {
+      const txt = rec.gaps
+        .map((g) => `${g.name}${g.mega ? '（Mega）' : ''}：${g.reason}`)
+        .join('；');
+      html += `<div class="pcwr-row pcwr-gaps"><span class="pcwr-label">缺口</span>${esc(txt)}</div>`;
+    } else {
+      html += `<div class="pcwr-row"><span class="pcwr-label">缺口</span>无（盒子已有等价个体）</div>`;
+    }
+    return html;
+  }
+
   function teamPaneBody(fight, res, kind) {
     const shield = fight.kind === 'wb' && fight.st?.phase === 'shield';
     if (kind === 'now') {
@@ -1552,6 +1835,7 @@
       );
     }
     if (kind === 'target') return targetPaneHtml(fight, res?.target);
+    if (kind === 'recommend') return recommendPaneHtml(fight, res?.recommend);
     return '';
   }
 
@@ -1560,11 +1844,13 @@
     const cur = state.panes[key] || 'now';
     const hasDual = !!(res?.dual || (res?.available && res?.owned));
     const hasTarget = !!res?.target;
+    const hasRecommend = !!res?.recommend;
     const tabs = [
       { id: 'now', label: '当前' },
       ...(hasDual ? [{ id: 'avail', label: '可用最优' }] : []),
       ...(hasDual ? [{ id: 'owned', label: '已有最优' }] : []),
       ...(hasTarget ? [{ id: 'target', label: '目标' }] : []),
+      ...(hasRecommend ? [{ id: 'recommend', label: '推荐' }] : []),
     ];
     if (tabs.length <= 1) return '';
     let html = `<div class="pcwr-panes">`;
@@ -1603,7 +1889,7 @@
         actionsHtml(fight)
       );
     }
-    if (res?.shut && !res?.target) {
+    if (res?.shut && !res?.target && !res?.recommend) {
       return (
         `<div class="pcwr-row">${
           fight.kind === 'elite'
@@ -1612,7 +1898,14 @@
         }</div>` + actionsHtml(fight)
       );
     }
-    if (res?.off && !res?.now && !res?.best && !res?.available && !res?.target) {
+    if (
+      res?.off &&
+      !res?.now &&
+      !res?.best &&
+      !res?.available &&
+      !res?.target &&
+      !res?.recommend
+    ) {
       return (
         prog +
         `<div class="pcwr-row">${
@@ -1635,13 +1928,13 @@
         actionsHtml(fight)
       );
     }
-    if (res?.none && !res?.target) {
+    if (res?.none && !res?.target && !res?.recommend) {
       return prog + `<div class="pcwr-row">可上场宝可梦或同伴不足</div>` + actionsHtml(fight);
     }
-    if (res?.empty && !res?.target) {
+    if (res?.empty && !res?.target && !res?.recommend) {
       return `<div class="pcwr-row">队伍为空（请在游戏里先组队）</div>` + actionsHtml(fight);
     }
-    if (res?.failed && !res?.target) {
+    if (res?.failed && !res?.target && !res?.recommend) {
       return `<div class="pcwr-row">计算失败：${esc(res.error || '')}</div>` + actionsHtml(fight);
     }
 
@@ -1652,6 +1945,7 @@
       valid.add('owned');
     }
     if (res?.target) valid.add('target');
+    if (res?.recommend) valid.add('recommend');
     const show = valid.has(pane) ? pane : 'now';
     if (show !== pane) state.panes[fight.key] = show;
 
@@ -1669,8 +1963,8 @@
     const thisBusy = state.progress?.key === fight.key;
     const shield = fight.kind === 'wb' && fight.st?.phase === 'shield';
     const candy = fight.kind === 'candy';
-    // Short labels: 胜率/阵容/目标 (depth/dmg variants stay parallel).
-    const bestLabel = shield ? '更高伤' : '阵容';
+    // Short labels: 胜率/找阵容(盒内)/推荐 (depth/dmg variants stay parallel).
+    const bestLabel = shield ? '更高伤' : '找阵容';
     const calcLabel = shield ? '伤害' : candy ? '深度' : '胜率';
     const legmega = fight.kind === 'legmega';
     const locked = !!(fight.locked || ((candy || legmega) && fight.off));
@@ -1687,7 +1981,7 @@
     if (meta.best) {
       recalc.push(
         `<button type="button" class="ghost" data-recalc="best::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${
-          shield ? '重更高伤' : '重阵容'
+          shield ? '重更高伤' : '重找阵容'
         }</button>`,
       );
     }
@@ -1696,13 +1990,22 @@
         `<button type="button" class="ghost" data-recalc="target::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重目标</button>`,
       );
     }
+    if (meta.recommend && wantTarget) {
+      recalc.push(
+        `<button type="button" class="ghost" data-recalc="recommend::${esc(fight.key)}" ${busy ? 'disabled' : ''}>重推荐</button>`,
+      );
+    }
     const targetBtn = wantTarget
       ? `<button type="button" data-target="${esc(fight.key)}" ${busy ? 'disabled' : ''}>目标</button>`
+      : '';
+    const recommendBtn = wantTarget
+      ? `<button type="button" data-recommend="${esc(fight.key)}" ${busy ? 'disabled' : ''}>推荐</button>`
       : '';
     return `<div class="pcwr-actions">
       <button type="button" class="primary" data-calc="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${calcLabel}</button>
       <button type="button" data-best="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${bestLabel}</button>
       ${targetBtn}
+      ${recommendBtn}
       ${recalc.join('')}
       ${thisBusy ? `<button type="button" data-act="stop">停止</button>` : ''}
     </div>`;

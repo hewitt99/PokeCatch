@@ -4,7 +4,7 @@
 
   const STORE_KEY = 'pcwr-result-cache-v1';
   const MAX_FIGHTS = 40;
-  const KINDS = ['chance', 'best', 'target'];
+  const KINDS = ['chance', 'best', 'target', 'recommend'];
 
   /** tab -> { fp, value } — session only */
   const predictMemo = new Map();
@@ -110,10 +110,21 @@
     return `t4|${buildTag()}|${fight?.key || ''}|${unlockDigest(fight)}|${megaStoneDigest()}`;
   }
 
-  function fingerprint(kind, fight) {
+  /** 推荐：解锁进度 + 石头 + 禁用物种名单；与盒子阵容指纹分开。 */
+  function fpRecommend(fight, excludeIds) {
+    const ex = (excludeIds || [])
+      .map((x) => Math.floor(+x))
+      .filter((n) => Number.isSafeInteger(n) && n > 0)
+      .sort((a, b) => a - b)
+      .join(',');
+    return `r2|${buildTag()}|${fight?.key || ''}|${unlockDigest(fight)}|${megaStoneDigest()}|x:${ex}`;
+  }
+
+  function fingerprint(kind, fight, opts = {}) {
     if (kind === 'chance') return fpChance(fight);
     if (kind === 'best') return fpBest(fight);
     if (kind === 'target') return fpTarget(fight);
+    if (kind === 'recommend') return fpRecommend(fight, opts.excludeIds);
     if (kind === 'train') return fpTrain();
     return '';
   }
@@ -278,12 +289,21 @@
         const block = entry[kind];
         if (!block?.payload) continue;
         if (fight) {
-          const live = fingerprint(kind, fight);
+          const live = fingerprint(
+            kind,
+            fight,
+            kind === 'recommend'
+              ? { excludeIds: block.payload?.excludeIds }
+              : {},
+          );
           if (live && block.fp && live !== block.fp) continue;
         }
         if (kind === 'target') {
           row.target = block.payload;
           rowMeta.target = { fp: block.fp, at: block.at || entry.at || 0 };
+        } else if (kind === 'recommend') {
+          row.recommend = block.payload;
+          rowMeta.recommend = { fp: block.fp, at: block.at || entry.at || 0 };
         } else if (kind === 'chance') {
           Object.assign(row, block.payload);
           rowMeta.chance = { fp: block.fp, at: block.at || entry.at || 0 };
@@ -349,6 +369,7 @@
     fpChance,
     fpBest,
     fpTarget,
+    fpRecommend,
     fpTrain,
     get,
     set,
