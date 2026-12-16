@@ -10,6 +10,8 @@ node_modules/
 *.key
 dist/
 coverage/
+engine-wasm/target/
+offline/data/
 
 # Personal box dumps (not for the repo)
 box.txt

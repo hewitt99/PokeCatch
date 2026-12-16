@@ -7,7 +7,11 @@
     "test": "node --test extension/tests/*.test.mjs",
     "engine": "node scripts/engine/run.mjs",
     "offline": "node scripts/engine/server.mjs",
-    "i18n": "node scripts/engine/i18n.mjs"
+    "i18n": "node scripts/engine/i18n.mjs",
+    "wasm:data": "node scripts/wasm/extract-data.mjs",
+    "wasm:build": "PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:$PATH\" cargo build --manifest-path engine-wasm/Cargo.toml --release --target wasm32-unknown-unknown && mkdir -p offline/wasm && PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:$PATH\" wasm-bindgen --target web --out-dir offline/wasm --out-name pokecatch_wasm engine-wasm/target/wasm32-unknown-unknown/release/pokecatch_wasm.wasm",
+    "wasm:test": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --manifest-path engine-wasm/Cargo.toml",
+    "wasm:parity": "node scripts/wasm/parity.mjs --phase2"
   },
   "type": "module",
   "dependencies": {
