@@ -1,5 +1,5 @@
 //! Team search engine (`recommend`, `search_box`, `search_target`, `candy`)
-//! supporting `parity` (60), `fast` (200), and `deep` (1000 + Beam + 2-swap + slot order).
+//! supporting `parity` (60), `fast` (200), and `deep` (1000 + Beam + 2-swap).
 //!
 //! Strictly obeys `.cursor/rules/accuracy-invariant.mdc`:
 //! - Uses the exact `battle.rs` / `modes.rs` trial runner with fixed `pcwr|<key>|<seed>` streams.
@@ -43,7 +43,6 @@ pub struct TierConfig {
     pub swap_cands: usize,
     pub beam_width: usize,
     pub two_swap: bool,
-    pub optimize_order: bool,
 }
 
 impl SearchTier {
@@ -58,7 +57,6 @@ impl SearchTier {
                 swap_cands: 24,
                 beam_width: 1,
                 two_swap: false,
-                optimize_order: false,
             },
             // Fast tier: 24 / 48 / 200 final runs, 1-swap hill climbing
             Self::Fast => TierConfig {
@@ -69,9 +67,8 @@ impl SearchTier {
                 swap_cands: 24,
                 beam_width: 1,
                 two_swap: false,
-                optimize_order: false,
             },
-            // Deep tier: 48 / 120 / 1000 final runs + Beam + 2-swap + slot-order optimization
+            // Deep tier: 48 / 120 / 1000 final runs + Beam + 2-swap
             Self::Deep => TierConfig {
                 screen: 48,
                 confirm: 120,
@@ -80,7 +77,6 @@ impl SearchTier {
                 swap_cands: 32,
                 beam_width: 3,
                 two_swap: true,
-                optimize_order: true,
             },
         }
     }
@@ -842,36 +838,8 @@ pub fn search_from_pool(
         }
     }
 
-    // 4. Deep-tier 6-mon slot/lead order optimization
-    let mut best_team = beam[0].0.clone();
-    let mut best_confirm = beam[0].1.clone();
-
-    if cfg.optimize_order && best_team.len() >= 2 && best_confirm.wins < best_confirm.n {
-        let len = best_team.len();
-        // Test promoting each member to lead (slot 0) and adjacent pair swaps
-        let mut perms: Vec<Vec<PoolEntry>> = Vec::new();
-        for lead in 1..len {
-            let mut p = best_team.clone();
-            p.swap(0, lead);
-            perms.push(p);
-        }
-        for i in 1..(len - 1) {
-            let mut p = best_team.clone();
-            p.swap(i, i + 1);
-            perms.push(p);
-        }
-        for p in perms {
-            let mon_in = team_mon_inputs(&p);
-            let st = eval_team_summary(fight, &mon_in, 100, cfg.confirm, data);
-            total_runs += cfg.confirm;
-            if beats(&st, &best_confirm) {
-                best_team = p;
-                best_confirm = st;
-            }
-        }
-    }
-
-    // 5. Final evaluation on seeds `1000..(1000 + cfg.final_runs)`
+    // 4. Final evaluation on seeds `1000..(1000 + cfg.final_runs)`
+    let best_team = beam[0].0.clone();
     let mon_in = team_mon_inputs(&best_team);
     let (final_stats, final_trials) = eval_team_seeds(fight, &mon_in, 1000, cfg.final_runs, data);
     total_runs += cfg.final_runs;

@@ -167,7 +167,7 @@ function renderTier() {
   }
   $('tierHint').textContent =
     state.tier === 'deep'
-      ? '深度档：初筛 48 / 确认 120 / 定稿 1000 局，并启用 Beam + 2-swap + 6 人站位优化，大幅压低抽样波动。'
+      ? '深度档：初筛 48 / 确认 120 / 定稿 1000 局，并启用 Beam + 2-swap 深度搜索，大幅压低抽样波动。'
       : '快速档：初筛 24 / 确认 48 / 定稿 200 局，按 0 阶→5 阶找到 100% 稳赢最低等阶即停。';
   renderSummary();
 }
