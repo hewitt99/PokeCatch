@@ -3,7 +3,7 @@
  *
  * - Compiles `pokecatch_wasm_bg.wasm` once on the main thread and broadcasts the
  *   compiled `WebAssembly.Module` + `game_data.json` buffer to N workers.
- * - Shards candidate screening, 1-swap / 2-swap / Beam search, slot-order tuning,
+ * - Shards candidate screening, 1-swap / 2-swap / Beam search,
  *   and 200/1000-run final evaluations across all CPU cores with live progress.
  * - Supports instant `cancelAll()` (terminating busy workers and respawning clean ones).
  */
@@ -19,7 +19,6 @@ export const TIER_CONFIG = {
     swapCands: 24,
     beamWidth: 1,
     twoSwap: false,
-    optimizeOrder: false,
   },
   deep: {
     key: 'deep',
@@ -31,7 +30,6 @@ export const TIER_CONFIG = {
     swapCands: 32,
     beamWidth: 3,
     twoSwap: true,
-    optimizeOrder: true,
   },
 };
 
@@ -662,38 +660,8 @@ export class WasmPool {
         }
       }
 
-      // Deep tier: 6-mon lead / slot-order optimization
-      let bestTeam = beam[0].team;
-      let bestConfirm = beam[0].stats;
-      if (cfg.optimizeOrder && bestTeam.length >= 2 && bestConfirm.wins < bestConfirm.n) {
-        const perms = [];
-        for (let lead = 1; lead < bestTeam.length; lead++) {
-          const p = [...bestTeam];
-          [p[0], p[lead]] = [p[lead], p[0]];
-          perms.push(p);
-        }
-        for (let i = 1; i < bestTeam.length - 1; i++) {
-          const p = [...bestTeam];
-          [p[i], p[i + 1]] = [p[i + 1], p[i]];
-          perms.push(p);
-        }
-        if (perms.length) {
-          emit(`优化 6 人站位顺序`);
-          const pStats = await this.scoreTeamsParallel(fight, perms, 100, cfg.confirm, gen, (n) => {
-            rankRuns += n;
-            grandRuns += n;
-            emit('优化站位顺序');
-          });
-          for (let i = 0; i < perms.length; i++) {
-            if (beats(pStats[i], bestConfirm)) {
-              bestTeam = perms[i];
-              bestConfirm = pStats[i];
-            }
-          }
-        }
-      }
-
       // Final 200 / 1000 evaluation across all workers
+      const bestTeam = beam[0].team;
       rankEst = rankRuns + cfg.finalRuns;
       emit(`定稿 ${cfg.finalRuns} 局验证`);
       const finalStats = await this.runFinalParallel(fight, bestTeam, cfg.finalRuns, gen, (n) => {

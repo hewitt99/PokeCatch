@@ -139,7 +139,7 @@
 ## 8. 交付状态与路线图
 
 - **2026-12-16 Rust WASM 离线战斗引擎与两栏重构验收**：
-  - 在 `engine-wasm/` 用 Rust 完整复刻 `app.0858e68d80.js` 的 `Ro/hash53 + SFC32` 随机流、`statsOf/maxHp/moves/counterParts`、`Adventure.step` 战斗状态机、全部 Phase 1（`zone` / `elite` / `legmega` / `mega` / `gym` / `league` / `wb:capture`）与 Phase 2（`wb:shield` / `raid` 2+2 / `candy` 完整深度与探针层）场次，以及 `parity`(60) / `fast`(200) / `deep`(1000 + Beam + 2-swap + 站位优化) 三档搜索。
+  - 在 `engine-wasm/` 用 Rust 完整复刻 `app.0858e68d80.js` 的 `Ro/hash53 + SFC32` 随机流、`statsOf/maxHp/moves/counterParts`、`Adventure.step` 战斗状态机、全部 Phase 1（`zone` / `elite` / `legmega` / `mega` / `gym` / `league` / `wb:capture`）与 Phase 2（`wb:shield` / `raid` 2+2 / `candy` 完整深度与探针层）场次，以及 `parity`(60) / `fast`(200) / `deep`(1000 + Beam + 2-swap) 三档搜索。
   - 逐种子精度对拍（`npm run wasm:parity`）：对照 Playwright 原生 `Game.sandbox`，覆盖 12 类场次共 **621/621 逐种子 0 偏差**（单线程提速 8.0x–36.7x）。
   - 离线网页（`offline/`）精简为两栏免导入 UI（左 `01 挑战设置` | 右 `02 历史结果`），纯前端 Web Worker 池并发跑 Rust WASM，支持快速 200 局 / 深度 1000 局、点击物种禁用重推、即时停止不覆写旧结果、本地 20 条历史与导出 JSON；Node CLI（`scripts/engine/run.mjs`）默认切换至 `wasm-service.mjs`（`worker_threads`），保留 `--backend chromium` 回退对照及全量 BOX/快照/四模式能力。Chrome 扩展（`extension/`）保持不变。
 - **v1.9.1：离线简体 UI。** 本机 `dist/i18n/zh-Hans.json` 注入后场次与结果中文显示；缺包不可用。计算路径未改，精度仍未对照。
