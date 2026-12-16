@@ -4,28 +4,41 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 
 不自动代打、不预读抽奖、不改存档。产品说明见 [docs/PRD.md](docs/PRD.md)。
 
-## 离线阵容模拟（不需要安装扩展）
+## 离线阵容模拟（Rust WASM 加速 · 不需要安装扩展）
 
-准备 Node.js 20+、本机 Chrome 和你自己的 `dist/app.<hash>.js`，首次安装依赖 `npm ci`。更新客户端后需联网执行一次 `npm run i18n`，把简体中文包写入本机 `dist/i18n/zh-Hans.json`（与 `dist/` 同级本地资源，不入库）；缺包时离线引擎拒绝启动。之后可以断网执行 `npm run offline`，浏览器会打开 `http://127.0.0.1:4173/`；用 `Ctrl+C` 结束。可用 `CHROME` 指定浏览器可执行文件，`PORT` 改端口，`WORKERS` 设并行 Chromium 数（默认 `min(4, CPU)`，`1` 则完全串行），`npm run offline -- --no-open` 只启动服务。同队同种子下多 worker 与单 worker 的逐局胜负/进度/步数应一致；不减局数。天气窗超级团体战、世界首领捕获、周二传说超级团体战依赖主页场景钩子，试跑不分片到其它 Chromium。
+准备 Node.js 20+ 与你自己的 `dist/app.<hash>.js`，首次安装依赖 `npm ci`。更新客户端后联网执行一次 `npm run i18n`（写入本机 `dist/i18n/zh-Hans.json`），再执行 `npm run wasm:data` 提取结构化 `offline/data/game_data.json`（均不入库；缺包拒绝启动）；若修改了 Rust 源码则跑 `npm run wasm:build`。之后可以完全断网执行 `npm run offline`，浏览器会打开 `http://127.0.0.1:4173/`；用 `Ctrl+C` 结束（可用 `PORT` 改端口、`npm run offline -- --no-open` 只启动服务）。
 
-1. 选文件、拖入或粘贴完整的 UTF-8 `box.txt`。核对总行数和拒绝原因后确认，仅导入有效行。行号 `box12` 是本份原文第 12 行的个体，不是图鉴编号。重新导入替换而非追加。BOX、预设和历史结果（最多 20 条，新→旧）保存在当前浏览器的本地站点数据中；清除该站点数据即可删除。
-2. 选场次、等级、队员及顺序。手选回答「能不能打」；**盒内推导**只用 BOX 搜可用 / 已有最优；**推荐阵容**全图鉴假想满级找能打过的队，结果可逐个禁精灵后「按禁用重推」。网页默认真实等级（推荐锁满级），CLI 默认满级，比较前请统一口径。常规定稿 60 局，自动搜索可能需要数分钟，可停止或导出 JSON。结果默认折叠「已模拟战斗门槛」；时间、持有、徽章等详情可点开查看，不挡主结论。
-3. 网页对限时活动自动使用假想模板（含周二首领与阶段），只需可选地填「额外复核」局数。JSON 活动快照与手选模拟时间仍用 CLI：`--snapshot` / `--when`。
+### 1. 离线网页（极简两栏、免 BOX 导入、纯前端 Web Worker 并发）
+
+- **两栏结构**（左 `01 挑战设置` | 右 `02 历史结果`）：无需导入 `box.txt`、无需后台启动 Chromium，页面加载本机 `pokecatch_wasm_bg.wasm` + `game_data.json` 后按本机 CPU 核心数自动拉起 Web Worker 并发池。
+- **全图鉴推荐阵容（`recommend`）**：按 0 阶→5 阶由低到高搜索，找到 100% 稳赢的最低等阶立即停搜。支持**快速（定稿 200 局，秒级出队）**与**深度（定稿 1000 局 + Beam Search + 2-swap + 6 人站位优化）**两档；限时活动自动套用内置假想模板。
+- **逐物种禁用与历史对比**：点击右侧推荐队中的任意精灵即可加入禁用列表并一键「按禁用重推」；随时可点「■ 停止」即时中止所有 Worker（不覆写旧结果）；最多保留 20 条结果到本地站点数据，支持一键导出 JSON。
+
+### 2. Node CLI（保留完整 BOX 导入、四种模式与活动快照）
+
+CLI 默认走 Rust WASM 多线程后端（`--backend wasm`，可用 `--backend chromium` 回退原生 Playwright 引擎对照），支持 `--tier parity|fast|deep`（60 / 200 / 1000 局），保留完整 `box.txt` 导入、手选试跑（`manual`）、盒内推导（`search`）、推荐阵容（`recommend`，免 `--box` 也可直接跑）与目标四档（`target`）。
 
 CLI 的 `source: "manual"` 是假设，不是实时周历。真实快照用 `source: "snapshot"`，绑定场次 `key`、版本 `version`、巴黎时区 `Europe/Paris`、`when` 及半开区间 `validFrom` 至 `validUntil`；时间用毫秒或带时区 ISO。手选时间不能与快照冲突。可另加 `away: ["box12"]` 和 `taste: {"box7": 12}`（有增减属性的个体，原生强度 0–25，不含 0）。
 
 ```bash
+# 提取数据 / 构建 WASM / 逐种子精度对拍（vs 原生 Playwright Game.sandbox）
+npm run wasm:data
+npm run wasm:build
+npm run wasm:parity
+
+# CLI 常用命令（默认 --backend wasm；可加 --backend chromium 对照）
 npm run engine -- --inspect --box box.txt
 npm run engine -- --list --out /tmp/pokecatch-catalog.json
 npm run engine -- --fight zone:150 --team 581,156,179,357,321,12 --level max --when 2026-12-15T10:00:00Z
 npm run engine -- --fight zone:150 --mode search --level real --out /tmp/pokecatch-result.json
-npm run engine -- --fight zone:150 --mode recommend --exclude 49316,72081
+npm run engine -- --fight zone:150 --mode recommend --tier fast --exclude 49316,72081
+npm run engine -- --fight zone:150 --mode recommend --tier deep
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
 ```
 
-示例行号只适用于本次样本。活动 JSON 取目录中该场次的 `template` 对象，单独另存；原始盖欧卡 `:7` 捕捉、`:1`–`:5` 精英、`:6` 异色。胜率只计击倒，不含捕获球。世界首领护盾看伤害，糖果看深度。`--extra 120` 另跑手选队（空队则可用推荐队），不改变定稿；`--json` 输出结构化结果，`--out` 不覆盖已有文件。不要提交个人快照或结果。
+示例行号只适用于本次样本。活动 JSON 取目录中该场次的 `template` 对象，单独另存；原始盖欧卡 `:7` 捕捉、`:1`–`:5` 精英、`:6` 异色。胜率只计击倒，不含捕获球。世界首领护盾看伤害，糖果看深度。`--extra 120` 另跑手选队复核，不改变定稿；`--json` 输出结构化结果，`--out` 不覆盖已有文件。不要提交个人快照或结果。
 
-默认优先 `app.0858e68d80.js`，网页或 `--version app.5718a4349b.js` 可切换本地包。旧包缺少部分活动数据源时会报缺项。离线 UI 与场次目录使用本机简体包：精灵名、地点、天气窗文案走客户端 `zh-Hans`；缺包不可用。**离线已跑通，精度未对照**：文件摘要不是 BUILD，练度导出不是完整存档，详见 [PRD 验收记录](docs/PRD.md)。
+默认优先 `app.0858e68d80.js`，离线 UI 与场次目录使用本机简体包（`zh-Hans`）；缺包不可用。Rust WASM 引擎已通过 `npm run wasm:parity`（Phase 1 + Phase 2 全 12 类场次 **621/621 逐种子 0 偏差**对拍原生 `Game.sandbox`），详见 [PRD 验收记录](docs/PRD.md)。
 
 ## 安装
 
@@ -105,8 +118,10 @@ extension/
   src/ui.js · ui-predict.js · cache.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
 docs/PRD.md
-offline/        # 本地网页
-scripts/engine/ # 启动器、BOX、场次、快照适配与网页/CLI 共用任务
+engine-wasm/    # Rust 战斗引擎与配队搜索（编译为 offline/wasm/pokecatch_wasm_bg.wasm）
+offline/        # 离线极简两栏网页（纯前端 Web Worker 并发池）
+scripts/wasm/   # game_data.json 数据提取器与 Playwright 逐种子对拍工具
+scripts/engine/ # 启动器、BOX、场次、快照适配、WASM 多线程服务与 CLI
 lib/chance.mjs · fight-kind.mjs
 ```
 
