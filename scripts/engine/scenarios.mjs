@@ -261,6 +261,15 @@ export async function loadScenario(N, state, key, snapshot, when, version) {
       const previous = M.forced();
       M.force(f.id);
       undo.push(() => M.force(previous));
+      // Game MegaRaid.ready gates on owning the base form (or STORY.KALOS_PREVIEW).
+      // Offline BOX sims are hypothetical combat — skip that unlock gate.
+      if (!N.STORY.KALOS_PREVIEW) {
+        const preview = N.STORY.KALOS_PREVIEW;
+        N.STORY.KALOS_PREVIEW = true;
+        undo.push(() => {
+          N.STORY.KALOS_PREVIEW = preview;
+        });
+      }
     } else if (f.kind === 'mega' && f.when) {
       const previous = N.WEATHER.forced;
       N.WEATHER.force(f.when);
@@ -319,7 +328,13 @@ function assumeRegion(N, state, f, warnings) {
 function tuesday(N, state, f, real, warnings) {
   const M = N.MegaRaid, L = N.LegendZones;
   check(M.week()?.boss === f.id && M.today() && M.unlocked(), '客户端未接受周二首领、日期或卡洛斯资格');
-  check(M.ready(f.id), `周二活动需持有基础形态 ${mon(N, L.get(f.id).base)}`);
+  const base = L.get(f.id)?.base;
+  if (base != null && N.Game.owns && !N.Game.owns(base)) {
+    warnings.push(
+      `未持有基础形态 ${mon(N, base)}；本场按可开战假想推演，真页仍可能要求持有`,
+    );
+  }
+  check(M.ready(f.id), '客户端拒绝周二活动开门（预览门禁未生效）');
   const rec = state.elite?.[f.id];
   const t = f.step === 7 ? 0 : f.step - 1;
   const prior = rec?.r?.t ?? rec?.t;

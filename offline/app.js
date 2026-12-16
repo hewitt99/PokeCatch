@@ -1,6 +1,11 @@
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
-const modes = { manual: '手选试跑', search: '自动推荐', target: '目标四档' };
+const modes = {
+  manual: '手选试跑',
+  search: '盒内推导',
+  recommend: '推荐阵容',
+  target: '目标四档',
+};
 const kinds = {
   zone: '普通传说', elite: '精英传说', gym: '剧情联盟', league: '精英联盟',
   legmega: '周二传说超级团体战', mega: '天气窗超级团体战', raid: '今日闪光团体战',
@@ -8,9 +13,10 @@ const kinds = {
 };
 const stats = { atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度', hp: '体力' };
 const storageKey = 'pokecatch.offline.v1';
+const HISTORY_CAP = 20;
 const initial = {
   version: '', sha256: '', text: '', name: '', fight: '', mode: 'manual', level: 'real',
-  team: [], edits: {}, extra: '', last: null,
+  team: [], edits: {}, extra: '', history: [], excludeIds: [],
 };
 
 function node(tag, cls, text) {
@@ -40,16 +46,50 @@ function options(select, entries, current) {
 
 function readState() {
   try {
-    return { ...initial, ...JSON.parse(localStorage.getItem(storageKey)) };
+    const raw = JSON.parse(localStorage.getItem(storageKey) || '{}');
+    const next = {
+      ...initial,
+      ...raw,
+      history: Array.isArray(raw.history) ? raw.history : [],
+    };
+    // Migrate the former single-slot `last` into history.
+    if (raw.last?.result && raw.last?.context) next.history = [raw.last, ...next.history];
+    delete next.last;
+    next.history = next.history
+      .filter(entry => entry?.result && entry?.context)
+      .slice(0, HISTORY_CAP)
+      .map((entry, i) => ({
+        id: entry.id || `h-${entry.context.at || i}`,
+        result: entry.result,
+        context: entry.context,
+        stale: !!entry.stale,
+      }));
+    return next;
   } catch {
     message('storageError', '无法读取本机记录，已使用默认设置。');
-    return { ...initial };
+    return { ...initial, history: [] };
   }
 }
 
 const state = readState();
 delete state.snapshots;
 delete state.when;
+delete state.last;
+if (!Array.isArray(state.excludeIds)) state.excludeIds = [];
+if (state.mode === 'target') state.mode = 'search';
+
+function current() {
+  return state.history[0] || null;
+}
+
+function markHistoryStale() {
+  for (const entry of state.history) entry.stale = true;
+}
+
+function pushHistory(entry) {
+  state.history.unshift(entry);
+  if (state.history.length > HISTORY_CAP) state.history.length = HISTORY_CAP;
+}
 let catalog;
 let fight;
 let box = new Map();
@@ -69,7 +109,7 @@ function save() {
 }
 
 function changed(note) {
-  if (state.last) state.last.stale = true;
+  markHistoryStale();
   message('runError', '');
   refreshAction(note);
   save();
@@ -120,6 +160,7 @@ function reasons(data) {
 function installBox({ data, text, name }, replace) {
   const next = new Map(data.rows.map(row => [row.uid, row]));
   const count = state.team.length;
+  const boxChanged = replace || state.text !== text;
   state.team = state.team.filter(uid => {
     const old = box.get(uid);
     const row = next.get(uid);
@@ -132,7 +173,8 @@ function installBox({ data, text, name }, replace) {
       if (!next.has(uid)) delete state.edits[uid];
     }
   }
-  if (state.last && (replace || count !== state.team.length)) state.last.stale = true;
+  if (replace || count !== state.team.length) markHistoryStale();
+  if (boxChanged) clearExcludeIds();
   state.text = text;
   state.name = name;
   box = next;
@@ -262,43 +304,74 @@ function isShield(f) {
   return f.kind === 'wb' && (f.template?.phase === 'shield' ||
     /shield|护盾/i.test(`${f.key} ${f.title} ${f.subtitle || ''}`));
 }
+function canRecommend() {
+  return fight.kind !== 'candy' && !isShield(fight);
+}
 function canTarget() {
   return fight.kind !== 'candy' && !isShield(fight);
 }
 function level() {
-  return state.mode === 'target' ? 'max' : state.level;
+  return state.mode === 'target' || state.mode === 'recommend' ? 'max' : state.level;
 }
 function snapshot() {
   return fight.template || null;
 }
+function clearExcludeIds() {
+  if (!state.excludeIds.length) return;
+  state.excludeIds = [];
+  save();
+}
+function monLabel(mon) {
+  return mon?.name || mon?.code || (mon?.id != null ? `#${mon.id}` : '?');
+}
+function excludeName(id) {
+  const n = Math.floor(+id);
+  for (const entry of state.history) {
+    const team = entry.result?.recommend?.team || [];
+    const hit = team.find(m => Math.floor(+m.id) === n);
+    if (hit) return monLabel(hit);
+  }
+  return `#${n}`;
+}
 
 function renderModes() {
+  if (!canRecommend() && state.mode === 'recommend') state.mode = 'search';
   if (!canTarget() && state.mode === 'target') state.mode = 'search';
   for (const el of all('[data-mode]')) {
     el.setAttribute('aria-pressed', el.dataset.mode === state.mode);
-    el.disabled = el.dataset.mode === 'target' && !canTarget();
+    if (el.dataset.mode === 'recommend') el.disabled = !canRecommend();
+    else if (el.dataset.mode === 'target') el.disabled = !canTarget();
+    else el.disabled = false;
   }
   for (const el of all('[data-level]')) {
     el.setAttribute('aria-pressed', el.dataset.level === level());
-    el.disabled = state.mode === 'target' && el.dataset.level === 'real';
+    el.disabled = (state.mode === 'target' || state.mode === 'recommend') &&
+      el.dataset.level === 'real';
   }
   const tips = {
-    manual: '按手选顺序试跑。',
-    search: '比较可用队与已有队；手选可留空。',
-    target: '满级四档目标，不保证 90%。',
+    manual: '回答「这支队能不能打」：按手选顺序试跑。',
+    search: '盒内推导：只用 BOX（及外出）搜可用 / 已有最优；手选可留空。',
+    recommend: '推荐阵容：全图鉴假想满级（不计口味）；结果可禁精灵后重推。',
+    target: '回答「改什么 / 朝向什么目标」：满级四档养成假想，不保证 90%。',
   };
-  const special = fight.kind === 'candy' ? ' 比深度，无目标档。' :
-    isShield(fight) ? ' 比护盾伤害，无目标档。' :
+  const special = fight.kind === 'candy' ? ' 比深度，无推荐/目标档。' :
+    isShield(fight) ? ' 比护盾伤害，无推荐/目标档。' :
     ['legmega', 'wb'].includes(fight.kind) ? ' 胜率不含捕获。' : '';
-  $('modeHint').textContent = tips[state.mode] + special;
-  $('teamHint').textContent = level() === 'max'
-    ? '格内显示真实等级，入场按满级算。'
-    : '可改练度并用于搜索；不改原文件。';
+  $('modeHint').textContent = (tips[state.mode] || '') + special;
+  if (state.mode === 'recommend') {
+    $('teamHint').textContent = '推荐不改写手选；要验证请用手选试跑。满级口径。';
+  } else if (level() === 'max') {
+    $('teamHint').textContent = '格内显示真实等级，入场按满级算。';
+  } else {
+    $('teamHint').textContent = '可改练度并用于搜索；不改原文件。';
+  }
 }
 
 function selectFight(key) {
+  const prev = state.fight;
   fight = catalog.fights.find(item => item.key === key);
   state.fight = fight.key;
+  if (prev && prev !== fight.key) clearExcludeIds();
   $('fightKey').textContent = fight.key;
   $('fightTitle').textContent = fight.title;
   $('subtitle').textContent = fight.subtitle || '';
@@ -493,7 +566,39 @@ function metric(parent, label, value) {
   line.append(node('span', '', label), node('span', 'number', value));
   parent.append(line);
 }
-function resultCard(row, label, recommended, context) {
+function toggleExcludeId(id) {
+  const n = Math.floor(+id);
+  if (!Number.isSafeInteger(n) || n <= 0) return;
+  const i = state.excludeIds.indexOf(n);
+  if (i >= 0) state.excludeIds.splice(i, 1);
+  else if (state.excludeIds.length < 64) state.excludeIds.push(n);
+  save();
+  renderResults();
+}
+
+function banBar() {
+  if (!state.excludeIds.length) return null;
+  const bar = node('div', 'ban-bar');
+  const names = state.excludeIds.map(excludeName).join('、');
+  bar.append(node('span', '', `已禁用：${names}`));
+  const actions = node('div', 'ban-actions');
+  actions.append(
+    button('清空', '清空禁用名单', () => {
+      clearExcludeIds();
+      renderResults();
+    }, 'text'),
+    button('按禁用重推', '带当前禁用名单重新推荐', () => {
+      state.mode = 'recommend';
+      renderModes();
+      refreshAction();
+      if (!$('run').disabled) $('run').click();
+    }, 'coral'),
+  );
+  bar.append(actions);
+  return bar;
+}
+
+function resultCard(row, label, recommended, context, { banable = false } = {}) {
   const card = node('article', `card${recommended ? ' recommended' : ''}`);
   const head = node('div', 'card-head');
   const metrics = node('div', 'metrics');
@@ -502,7 +607,7 @@ function resultCard(row, label, recommended, context) {
   function score(value, caption) {
     head.append(node('div', 'score', value), node('p', 'meta', caption));
   }
-  if (row.reason || (!(row.n > 0) && !Number.isFinite(row.damage))) {
+  if (row.reason || (!(row.n > 0) && !Number.isFinite(row.damage) && !row.team?.length)) {
     card.append(node('p', 'notice', row.reason || '没有有效对局'));
   } else if (Number.isFinite(row.damage)) {
     score(num.format(row.damage), '护盾伤害');
@@ -525,6 +630,9 @@ function resultCard(row, label, recommended, context) {
     if (context.mode === 'target' && recommended) {
       metric(metrics, '目标 90%', row.wins / row.n >= .9 ? '已达标' : '未达标');
     }
+    if (context.mode === 'recommend' && row.rank != null) {
+      metric(metrics, '稳赢等阶', `${row.rank} 阶起`);
+    }
   } else {
     card.append(node('p', 'notice', '引擎未返回该玩法的结算指标。'));
   }
@@ -533,9 +641,20 @@ function resultCard(row, label, recommended, context) {
   if (row.team?.length) {
     const lineup = node('div', 'lineup');
     for (const mon of row.team) {
+      const banned = banable && state.excludeIds.includes(Math.floor(+mon.id));
+      const rowEl = node('div', `lineup-row${banned ? ' banned' : ''}`);
       const lv = mon.actualLevel && mon.actualLevel !== mon.level ? `${mon.actualLevel}→${mon.level}` : mon.level;
       const details = [mon.code, `Lv.${lv}`, `${mon.rank}阶`, mon.uid, mon.away ? '外出' : '', mon.need ? '待获得' : ''];
-      lineup.append(identity(mon, details.filter(Boolean).join(' · ')));
+      rowEl.append(identity(mon, details.filter(Boolean).join(' · ')));
+      if (banable && mon.id != null) {
+        rowEl.append(button(
+          banned ? '已禁' : '禁用',
+          banned ? '从禁用名单移除' : '加入禁用名单（不自动重跑）',
+          () => toggleExcludeId(mon.id),
+          banned ? 'ban on' : 'ban',
+        ));
+      }
+      lineup.append(rowEl);
     }
     card.append(lineup);
   }
@@ -543,51 +662,149 @@ function resultCard(row, label, recommended, context) {
   return card;
 }
 
-function renderResults() {
-  const el = $('results');
-  el.replaceChildren();
-  if (!state.last) {
-    const hero = node('div', 'empty-report');
-    hero.append(node('div', 'duel', 'VS'), node('h3', '', '等待首次模拟'),
-      node('p', 'hint', box.size ? '选好场次后开始模拟。' : '先导入 BOX。'));
-    el.append(hero);
-    return;
+/** One-line answer for the question this mode is meant to answer. */
+function answerLead(result, context) {
+  const pctOf = row => Number.isFinite(row?.pct)
+    ? `${num.format(row.pct)}%（${row.wins}/${row.n}）`
+    : null;
+  if (context.mode === 'manual' && result.now) {
+    if (Number.isFinite(result.now.damage)) {
+      return `手选队护盾伤害 ${num.format(result.now.damage)}`;
+    }
+    if (Number.isFinite(result.now.depth)) {
+      return `手选队期望深度 ${num.format(result.now.depth)} 层`;
+    }
+    const pct = pctOf(result.now);
+    if (pct) {
+      const prog = Number.isFinite(result.now.prog) && result.now.wins === 0
+        ? ` · 平均进度 ${num.format(result.now.prog * 100)}%`
+        : '';
+      return `这支队能不能打：${pct}${prog}`;
+    }
   }
-  const { result, context } = state.last;
+  if (context.mode === 'search') {
+    const avail = pctOf(result.available);
+    const owned = pctOf(result.owned);
+    if (avail || owned) {
+      return `盒内推导：可用 ${avail || '—'} · 已有 ${owned || '—'}`;
+    }
+  }
+  if (context.mode === 'recommend') {
+    const rec = result.recommend;
+    if (rec?.none || rec?.skip || rec?.off || rec?.shut) {
+      return `推荐：${rec.reason || '无结果'}`;
+    }
+    if (rec && Number.isFinite(rec.pct)) {
+      const stable = rec.n > 0 && rec.wins === rec.n;
+      const rank = rec.rank != null ? ` · ${rec.rank} 阶起` : '';
+      return stable
+        ? `推荐：稳赢 ${rec.wins}/${rec.n}${rank}`
+        : `推荐：${pctOf(rec)}${rank}${
+          Number.isFinite(rec.prog) ? ` · 进度 ${num.format(rec.prog * 100)}%` : ''
+        }`;
+    }
+  }
+  if (context.mode === 'target' && result.lanes?.length) {
+    const ok = result.lanes.filter(l => l.ok).map(l => l.label);
+    if (ok.length) return `养成目标：${ok.join('、')} 已达 90%`;
+    const gaps = [...new Set(result.lanes.flatMap(l => l.gaps || []))].slice(0, 3);
+    const gapText = gaps.length ? ` · 优先看：${gaps.join('；')}` : '';
+    return `养成目标：四档均未达 90%${gapText}`;
+  }
+  return '';
+}
+
+function gateDetails(warnings) {
+  if (!warnings?.length) return null;
+  const notes = node('details', 'history-notes');
+  notes.open = false;
+  notes.append(
+    node('summary', '', '已模拟战斗门槛（可查看详情）'),
+    node('p', 'hint', '时间、持有、徽章等只为引擎开战；阅读时以胜率与缺口为准。'),
+    ...warnings.map(text => node('p', 'hint warning', text)),
+  );
+  return notes;
+}
+
+function renderEntryBody(entry, { interactive = false } = {}) {
+  const { result, context } = entry;
+  const body = node('div', 'history-body');
   const cards = node('div', 'compare');
-  const add = (row, label, recommended) => {
-    if (row) cards.append(resultCard(row, row.label || label, recommended, context));
+  const recommendMode = context.mode === 'recommend';
+  const add = (row, label, recommended, banable = false) => {
+    if (row) cards.append(resultCard(row, row.label || label, recommended, context, { banable }));
   };
+  const lead = answerLead(result, context);
+  if (lead) body.append(node('p', 'answer-lead', lead));
+  if (interactive && recommendMode) {
+    const bar = banBar();
+    if (bar) body.append(bar);
+  }
+  body.append(
+    node('p', 'meta tech', `${context.version} · ${new Date(context.at).toLocaleString('zh-CN')}`),
+  );
   add(result.now, '手选队', false);
   add(result.available, '可用推荐', true);
   add(result.owned, '已有推荐', true);
+  if (recommendMode && result.recommend) {
+    add(result.recommend, result.recommend.label || '推荐阵容', true, interactive);
+  }
   (result.lanes || []).forEach((row, i) => add(row, ['易成型', '中等', '较难', '天花板'][i], true));
-  el.append(node('h3', 'result-title', result.title || context.title),
-    node('p', 'hint', `${modes[context.mode]} · ${context.level === 'max' ? '满级' : '真实等级'}`),
-    node('p', 'meta tech', `${context.version} · ${new Date(context.at).toLocaleString('zh-CN')}`));
-  if (cards.childElementCount) el.append(cards);
-  else el.append(node('p', 'notice', '本次没有可显示的定稿队伍。'));
+  if (cards.childElementCount) body.append(cards);
+  else body.append(node('p', 'notice', '本次没有可显示的定稿队伍。'));
   if (result.total != null) {
-    el.append(node('h3', '', `可用队伍预计总伤害 ${num.format(result.total)}`));
-    result.later?.forEach((row, i) => el.append(resultCard(row, `第 ${i + 2} 次`, true, context)));
+    body.append(node('h3', '', `可用队伍预计总伤害 ${num.format(result.total)}`));
+    result.later?.forEach((row, i) => body.append(resultCard(row, `第 ${i + 2} 次`, true, context)));
   }
   if (result.extra) {
-    el.append(node('hr'), node('h3', '', '额外复核 · 独立样本'),
+    body.append(node('hr'), node('h3', '', '额外复核 · 独立样本'),
       resultCard(result.extra, result.extra.label || '复核队伍', false, context));
   }
-  if (result.warnings?.length) {
-    const details = node('details');
-    details.open = result.warnings.length <= 10;
-    details.append(node('summary', '', `模拟条件与提示 · ${result.warnings.length}`),
-      ...result.warnings.map(text => node('p', 'hint warning', text)));
-    el.append(details);
+  const gates = gateDetails(result.warnings);
+  if (gates) body.append(gates);
+  return body;
+}
+
+function renderResults() {
+  const el = $('results');
+  el.replaceChildren();
+  if (!state.history.length) {
+    const hero = node('div', 'empty-report');
+    hero.append(node('div', 'duel', 'VS'), node('h3', '', '等待首次模拟'),
+      node('p', 'hint', box.size
+        ? '关心：能不能打 · 盒内推导 · 全图鉴推荐。选好场次后开始。'
+        : '先导入 BOX，再算胜率与组队。'));
+    el.append(hero);
+    return;
   }
+  const sorted = [...state.history].sort((a, b) => (b.context?.at || 0) - (a.context?.at || 0));
+  el.append(node('p', 'hint history-head', `历史 · ${sorted.length} 条 · 按时间（新→旧）`));
+  const list = node('div', 'history-list');
+  sorted.forEach((entry, i) => {
+    const item = node('details', `history-item${entry.stale ? ' stale' : ''}`);
+    item.open = i === 0;
+    const summary = node('summary', 'history-summary');
+    const when = new Date(entry.context.at).toLocaleString('zh-CN');
+    summary.append(
+      node('span', 'history-when', when),
+      node('strong', 'history-title', entry.result.title || entry.context.title || '模拟结果'),
+      node('span', 'history-meta', `${modes[entry.context.mode] || entry.context.mode} · ${
+        entry.context.level === 'max' ? '满级' : '真实等级'
+      }`),
+    );
+    if (entry.stale) summary.append(node('span', 'history-badge', '已失效'));
+    item.append(summary, renderEntryBody(entry, { interactive: i === 0 }));
+    list.append(item);
+  });
+  el.append(list);
 }
 $('export').onclick = () => {
-  const blob = new Blob([JSON.stringify(state.last.result, null, 2)], { type: 'application/json' });
+  const entry = current();
+  if (!entry) return;
+  const blob = new Blob([JSON.stringify(entry.result, null, 2)], { type: 'application/json' });
   const link = node('a');
   link.href = URL.createObjectURL(blob);
-  link.download = `pokecatch-${state.last.context.mode}-${Date.now()}.json`;
+  link.download = `pokecatch-${entry.context.mode}-${Date.now()}.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
@@ -608,14 +825,14 @@ function refreshAction(note) {
   const problem = conflict || (!$('fight').value && '没有匹配场次，请调整筛选。') ||
     (!$('extra').validity.valid && '复核局数须为非负整数。') ||
     (!box.size && '请先导入 BOX。') ||
-    (state.mode === 'manual' && !state.team.length && '请选择队员，或切换到自动推荐。');
+    (state.mode === 'manual' && !state.team.length && '请选择队员，或切换到盒内推导 / 推荐阵容。');
   $('summary').textContent = `${fight.title} · ${modes[state.mode]} · ${level() === 'max' ? '满级' : '真实等级'}`;
   $('summary').title = $('summary').textContent;
   $('run').disabled = busy || !!problem;
   $('run').title = problem || modes[state.mode];
   $('status').textContent = note || problem || '准备就绪 · 开始后可随时停止';
-  $('export').disabled = busy || !state.last || state.last.stale;
-  $('stale').hidden = !state.last?.stale;
+  $('export').disabled = busy || !current() || current().stale;
+  $('stale').hidden = !current()?.stale;
 }
 
 function lock(value) {
@@ -623,12 +840,12 @@ function lock(value) {
   for (const id of ['import', 'config', 'editor', 'version', 'retry', 'reset']) $(id).disabled = value;
   $('clear').disabled = value || !state.team.length;
   $('run').disabled = value;
-  $('export').disabled = value || !state.last || state.last.stale;
+  $('export').disabled = value || !current() || current().stale;
   $('stop').hidden = !job;
   $('run').hidden = !!job;
   $('bar').hidden = !job;
   $('pending').hidden = !job;
-  $('pending').textContent = state.last ? '正在模拟 · 下方为上次结果' : '正在模拟 · 进度见底部';
+  $('pending').textContent = current() ? '正在模拟 · 下方为历史结果' : '正在模拟 · 进度见底部';
   $('bar').removeAttribute('value');
   $('runs').textContent = '';
 }
@@ -673,10 +890,14 @@ $('run').onclick = async () => {
     text: state.text, version: state.version, fight: fight.key, team: state.team, edits: state.edits,
     mode: state.mode, level: level(), snapshot: snapshot(),
   };
+  if (state.mode === 'recommend' && state.excludeIds.length) {
+    payload.excludeIds = [...state.excludeIds];
+  }
   if (+state.extra > 0) payload.extra = +state.extra;
   const context = {
     mode: state.mode, level: payload.level, kind: fight.kind, shield: isShield(fight),
     title: fight.title, version: state.version, at: Date.now(),
+    excludeIds: payload.excludeIds || [],
   };
   job = new AbortController();
   lock(true);
@@ -686,14 +907,14 @@ $('run').onclick = async () => {
   let note;
   try {
     const result = await runStream(payload, job.signal);
-    state.last = { result, context, stale: false };
+    pushHistory({ id: `h-${context.at}`, result, context, stale: false });
     renderResults();
     save();
-    note = '模拟完成 · 已更新结果';
+    note = '模拟完成 · 已写入历史';
     step('report');
   } catch (err) {
     note = job.signal.aborted ? '已停止 · 本次未生成结果' : `模拟失败：${err.message}`;
-    message('runError', note + (state.last ? '\n下方保留上次结果。' : ''));
+    message('runError', note + (current() ? '\n下方保留历史结果。' : ''));
     if (!job.signal.aborted) step('report');
   } finally {
     job = null;
@@ -716,7 +937,7 @@ async function connect(version) {
     const versionChanged = state.version !== file || state.sha256 !== sha256;
     const chosen = info.fights.find(f => f.key === state.fight) ||
       info.fights.find(f => f.key === 'zone:150') || info.fights[0];
-    if (state.last && (versionChanged || chosen.key !== state.fight)) state.last.stale = true;
+    if (versionChanged || chosen.key !== state.fight) markHistoryStale();
     if (data) installBox({ data, text: state.text, name: state.name }, false);
     else document.body.classList.add('need-box');
     catalog = info;

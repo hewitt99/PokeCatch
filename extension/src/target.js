@@ -26,7 +26,10 @@
 
   let hypoSeq = 0;
 
-  const yield0 = () => new Promise((r) => setTimeout(r, 0));
+  const yield0 = () =>
+    PCWR.host?.offline
+      ? Promise.resolve()
+      : new Promise((r) => setTimeout(r, 0));
 
   function N() {
     return PCWR.bridge.ns();

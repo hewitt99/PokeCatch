@@ -520,6 +520,46 @@
   background: var(--pcwr-acc-soft);
 }
 
+#pcwr-panel .pcwr-mon-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+}
+
+#pcwr-panel .pcwr-mon-wrap.banned {
+  opacity: 0.55;
+}
+
+#pcwr-panel .pcwr-ban {
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 3px 6px;
+  border-radius: var(--pcwr-r-sm);
+  border: 1px solid var(--pcwr-line);
+  background: transparent;
+  color: var(--pcwr-muted);
+  cursor: pointer;
+}
+
+#pcwr-panel .pcwr-ban.on {
+  color: var(--pcwr-acc);
+  border-color: rgba(246, 196, 69, 0.45);
+}
+
+#pcwr-panel .pcwr-ban:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#pcwr-panel .pcwr-ban-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 #pcwr-panel .pcwr-mon {
   display: flex;
   flex-direction: column;

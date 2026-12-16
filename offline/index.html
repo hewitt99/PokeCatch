@@ -64,8 +64,9 @@
           <label id="modeLabel">模拟方式</label>
           <div class="segments" role="group" aria-labelledby="modeLabel">
             <button data-mode="manual">手选试跑</button>
-            <button data-mode="search">自动推荐</button>
-            <button data-mode="target">目标四档</button>
+            <button data-mode="search">盒内推导</button>
+            <button data-mode="recommend">推荐阵容</button>
+            <button data-mode="target" hidden>目标四档</button>
           </div>
           <p id="modeHint" class="hint"></p>
           <label id="levelLabel">等级口径</label>
@@ -96,7 +97,7 @@
         <fieldset id="editor" disabled>
           <div id="team"></div>
           <p class="notice" id="conflict" hidden></p>
-          <p id="teamHint" class="hint">可空队开跑；推荐与目标不会覆盖手选顺序。</p>
+          <p id="teamHint" class="hint">可空队开跑；盒内推导与推荐不会覆盖手选顺序。</p>
           <div class="box-head">
             <div class="between">
               <h3>BOX 个体 <span class="meta" id="matches"></span></h3>
@@ -128,13 +129,13 @@
 
     <section id="report" class="pane" aria-labelledby="reportTitle">
       <div class="pane-head">
-        <h2 id="reportTitle"><b>03</b> 结果对比</h2>
+        <h2 id="reportTitle"><b>03</b> 历史结果</h2>
         <button id="export" class="text" disabled>导出 JSON ↓</button>
       </div>
       <div class="scroll">
         <p id="pending" hidden>正在模拟 · 进度见底部</p>
         <p id="runError" class="notice" role="alert" hidden></p>
-        <p id="stale" class="notice" hidden>上次结果已失效，请按当前条件重新模拟。</p>
+        <p id="stale" class="notice" hidden>条件已变，历史结果已标为失效；请按当前条件重新模拟。</p>
         <div id="results"></div>
       </div>
     </section>

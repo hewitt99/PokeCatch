@@ -7,8 +7,9 @@ const help = `用法：npm run engine -- [选项]
   --inspect --box box.txt       查看导入诊断和个体行号
   --fight zone:150              指定场次；默认读取当前目录的 box.txt
   --team 12,156,179             按行号、box行号或唯一的 #编号 指定顺序
-  --mode manual|search|target   有队伍默认手选，否则自动推荐
-  --level real|max              原等级或满级（默认）；目标仅支持满级
+  --mode manual|search|target|recommend  有队伍默认手选，否则盒内推导
+  --level real|max              原等级或满级（默认）；目标与推荐仅支持满级
+  --exclude 49316,72081         推荐模式禁用物种 id（含同基础种 Mega）
   --snapshot 文件.json          本地场次快照或手选条件
   --when ISO时间                固定模拟时间（建议注明时区）
   --version app.<hash>.js       选择 dist 中的本地客户端
@@ -32,7 +33,7 @@ function print(label, row) {
 async function main() {
   const { values: v } = parseArgs({ options: {
     ...Object.fromEntries(['help','list','inspect','json'].map(key => [key, { type: 'boolean' }])),
-    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out']
+    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude']
       .map(key => [key, { type: 'string' }])),
   } });
   if (v.help || !(v.fight || v.list || v.inspect)) return console.log(help);
@@ -41,9 +42,12 @@ async function main() {
   process.once('SIGINT', () => controller.abort(new Error('已取消')));
   const request = createService();
   const action = v.list ? 'info' : v.inspect ? 'import' : 'run';
+  const mode = v.mode === 'recommend' || v.exclude ? (v.mode || 'recommend') : v.mode;
+  const level = v.level === '100' ? 'max' : v.level;
   const result = await request(action, {
-    version: v.version, fight: v.fight, mode: v.mode, when: v.when, extra: v.extra,
-    team: v.team?.split(','), level: v.level === '100' ? 'max' : v.level,
+    version: v.version, fight: v.fight, mode, when: v.when, extra: v.extra,
+    team: v.team?.split(','), level: mode === 'recommend' ? 'max' : level,
+    exclude: v.exclude,
     text: v.list ? undefined : await readFile(v.box || 'box.txt', 'utf8'),
     snapshot: v.snapshot && JSON.parse(await readFile(v.snapshot, 'utf8')),
   }, {
@@ -76,6 +80,17 @@ async function main() {
   result.later?.forEach((row, i) => print(`后续第 ${i + 2} 次`, row));
   if (result.total != null) console.log(`护盾总伤害 ${result.total}`);
   result.lanes?.forEach(row => print(row.label, row));
+  if (result.recommend) {
+    print(
+      result.recommend.rank != null
+        ? `推荐 · ${result.recommend.rank}阶起`
+        : '推荐',
+      result.recommend,
+    );
+    if (result.excludeIds?.length) {
+      console.log(`已禁用物种：${result.excludeIds.join(', ')}`);
+    }
+  }
   print('额外复核', result.extra);
   console.log(result.warnings.join('\n'));
 }

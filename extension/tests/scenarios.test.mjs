@@ -26,6 +26,7 @@ function fixture() {
     time: () => N.Clock.now(), setClock: t => { clock = t; },
     regionDone: reg => G.S.adv.badges.includes(reg),
     getMon: uid => G.S.mons.find(m => m.uid === uid), holdsOne: () => false,
+    owns: id => G.S.mons.some(m => m.id === id),
   };
   const chapter = (leader, badge) => ({ league: true, steps: [{ kind: 'heal' }, { kind: 'gym', leader, badge }] });
   const zones = [
@@ -55,7 +56,9 @@ function fixture() {
     MegaRaid: {
       BOSSES: [boss], isLocal: () => true, forced: () => forced, force: id => { forced = id; },
       week: () => ({ boss: forced }), today: () => true, unlocked: () => G.regionDone('kalos'),
-      ready: () => G.S.mons.some(m => m.id === 382), open: () => true,
+      // Mirrors client: base ownership, or STORY.KALOS_PREVIEW for local hypothetical.
+      ready: () => !!N.STORY.KALOS_PREVIEW || G.S.mons.some(m => m.id === 382),
+      open: () => true,
       nextStep: id => G.S.elite[id].mc ? G.S.elite[id].r.t + 1 : 7,
     },
     WEATHER: { get forced() { return weather; }, force: v => { weather = v; } },
@@ -124,7 +127,7 @@ test('catalogue separates forms, roamers, world boss, league routes and all time
   assert.throws(() => prepareScenario(N, N.Game.S, 'zone:150'), /独立/);
 });
 
-test('Tuesday capture, I–V and shiny set independent progression and require a base specimen', async () => {
+test('Tuesday capture, I–V and shiny set independent progression without requiring a base specimen', async () => {
   for (const step of [7, 1, 2, 3, 4, 5, 6]) {
     const { run, state } = fixture();
     const { fight: f, warnings } = await run(`legmega:${boss}:${step}`);
@@ -141,8 +144,11 @@ test('Tuesday capture, I–V and shiny set independent progression and require a
   await assert.rejects(run(key, { when: at + 24 * HOUR }), /周二/);
   N.MegaRaid.nextStep = () => 0;
   await assert.rejects(run(key), /拒绝周二阶段/);
+  N.MegaRaid.nextStep = id => N.Game.S.elite[id].mc ? N.Game.S.elite[id].r.t + 1 : 7;
+  // Empty BOX: offline skips the base-ownership unlock gate.
   state.mons = [];
-  await assert.rejects(run(key), /基础形态/);
+  const empty = await run(key);
+  assert.match(empty.warnings.join(' '), /基础形态/);
 });
 
 test('real snapshots bind key, Paris timestamp, half-open validity and exact local version', async () => {
