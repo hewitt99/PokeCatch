@@ -12,31 +12,26 @@
 <body>
   <header class="top">
     <div class="brand">
-      <svg width="37" height="37" viewBox="0 0 40 40" aria-hidden="true">
+      <svg width="34" height="34" viewBox="0 0 40 40" aria-hidden="true">
         <path fill="currentColor" d="M19 2 36 11v18l-9 5V16l-8-4-8 4v18l-9-5V11Z"/>
         <path fill="#fff" d="m19 17 5 3v15l-5 3-5-3V20Z"/>
       </svg>
       <h1>PokeCatch <span>离线配队实验室</span></h1>
     </div>
     <div class="engine">
-      <span id="connection">连接本地引擎</span>
-      <select id="version" aria-label="本地客户端版本" disabled></select>
-      <button id="retry" hidden>重试连接</button>
-    </div>
-    <div class="inventory">
-      <span>BOX <strong id="count">0</strong> 只</span>
-      <button id="import" class="coral" disabled>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>
-        导入 BOX
-      </button>
+      <span id="connection">加载 WASM 引擎…</span>
+      <span id="coresBadge" class="badge" hidden></span>
+      <button id="retry" hidden>重新加载</button>
     </div>
   </header>
+
   <p id="storageError" class="notice" role="alert" hidden></p>
-  <nav class="steps" aria-label="配队步骤">
-    <button data-step="setup" aria-current="step">01 场次</button>
-    <button data-step="roster">02 阵容</button>
-    <button data-step="report">03 结果</button>
+
+  <nav class="steps" aria-label="视图切换">
+    <button data-step="setup" aria-current="step">01 挑战设置</button>
+    <button data-step="report">02 历史结果</button>
   </nav>
+
   <main>
     <section id="setup" class="pane active" aria-labelledby="setupTitle">
       <div class="pane-head">
@@ -45,135 +40,84 @@
       </div>
       <div class="scroll">
         <fieldset id="config" disabled>
-          <label for="kind">玩法</label>
+          <label for="kind">玩法分类</label>
           <select id="kind" class="field"></select>
+
           <label for="fight">关卡 / 首领</label>
           <div class="fight-pick">
-            <input id="fightFilter" type="search" placeholder="筛选名称或地区" aria-label="筛选场次">
+            <input id="fightFilter" type="search" placeholder="搜索首领名、地区或编号" aria-label="筛选场次">
             <select id="fight" class="field"></select>
           </div>
+
           <div class="spotlight">
             <div class="between">
-              <strong id="fightTitle">读取本地场次…</strong>
-              <span id="limit"></span>
+              <strong id="fightTitle">正在加载本地场次…</strong>
+              <span id="limit" class="badge"></span>
             </div>
-            <p id="subtitle"></p>
+            <p id="subtitle" class="hint"></p>
             <code id="fightKey" class="tech"></code>
           </div>
-          <hr>
-          <label id="modeLabel">模拟方式</label>
-          <div class="segments" role="group" aria-labelledby="modeLabel">
-            <button data-mode="manual">手选试跑</button>
-            <button data-mode="search">盒内推导</button>
-            <button data-mode="recommend">推荐阵容</button>
-            <button data-mode="target" hidden>目标四档</button>
-          </div>
-          <p id="modeHint" class="hint"></p>
-          <label id="levelLabel">等级口径</label>
-          <div class="segments" role="group" aria-labelledby="levelLabel">
-            <button data-level="real">真实等级</button>
-            <button data-level="max">满级模拟</button>
-          </div>
-          <hr>
-          <details id="advanced">
-            <summary>额外复核 <small id="advancedState"></small></summary>
-            <label for="extra">额外复核局数</label>
-            <input type="number" id="extra" class="field" min="0" step="1" placeholder="不追加">
-            <p class="hint">另跑一组独立样本，不并入定稿 60 局。</p>
-          </details>
-          <p id="build" class="meta tech"></p>
-          <button class="next" data-step="roster">下一步 · 编辑阵容 →</button>
-        </fieldset>
-      </div>
-    </section>
 
-    <section id="roster" class="pane" aria-labelledby="rosterTitle">
-      <div class="pane-head">
-        <h2 id="rosterTitle"><b>02</b> 手选阵容 <span id="teamCount" class="badge">0</span></h2>
-        <button id="reset" class="text" hidden>还原练度</button>
-        <button id="clear" class="text" disabled>清空队伍</button>
-      </div>
-      <div class="scroll">
-        <fieldset id="editor" disabled>
-          <div id="team"></div>
-          <p class="notice" id="conflict" hidden></p>
-          <p id="teamHint" class="hint">可空队开跑；盒内推导与推荐不会覆盖手选顺序。</p>
-          <div class="box-head">
-            <div class="between">
-              <h3>BOX 个体 <span class="meta" id="matches"></span></h3>
-              <span id="fileName" class="meta"></span>
-            </div>
-            <div class="filters">
-              <input id="query" type="search" placeholder="搜索名称 / 编号 / 形态" aria-label="搜索 BOX">
-              <button id="shinyFilter" aria-pressed="false">✦ 异色</button>
-            </div>
+          <hr>
+
+          <label id="tierLabel">推演档位（全图鉴假想满级 · 自动找最低稳赢等阶）</label>
+          <div class="segments" role="group" aria-labelledby="tierLabel">
+            <button type="button" data-tier="fast" aria-pressed="true">
+              快速 · 200 局
+              <small>秒级出队 · 1-swap 爬山</small>
+            </button>
+            <button type="button" data-tier="deep" aria-pressed="false">
+              深度 · 1000 局
+              <small>Beam + 2-swap + 站位优化</small>
+            </button>
           </div>
-          <button id="dropzone" class="dropzone">
-            <svg width="72" height="64" viewBox="0 0 72 64" aria-hidden="true">
-              <path d="M8 25 36 10l28 15v21L36 61 8 46Z" fill="currentColor" opacity=".12"/>
-              <path d="m8 25 28 15 28-15M8 25v21l28 15 28-15V25M36 40v21M8 25l15-8m26 0 15 8" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M36 27V3m-9 9 9-9 9 9" fill="none" stroke="currentColor" stroke-width="3"/>
-            </svg>
-            <strong>拖入 box.txt 或点击导入</strong>
-            <span>也可直接粘贴导出原文 · 仅保存在本机</span>
-          </button>
-          <div id="box"></div>
-          <button id="more" hidden>显示更多</button>
+          <p id="tierHint" class="hint">
+            按 0 阶→5 阶由低到高搜索，找到 100% 稳赢的最低等阶立即停搜。
+          </p>
+
+          <hr>
+
+          <div class="between">
+            <label class="inline-label">已禁用物种 <span id="bannedCount" class="meta"></span></label>
+            <button type="button" id="clearBanned" class="text" hidden>清空禁用</button>
+          </div>
+          <div id="bannedList" class="chips"></div>
+          <p class="hint">在右侧推荐阵容中点击任意精灵，即可将其加入禁用列表并一键「按禁用重推」。</p>
+
+          <p id="build" class="meta tech build-meta"></p>
+          <button type="button" class="next" data-step="report">查看历史结果 →</button>
         </fieldset>
-        <details id="boxNotes" hidden>
-          <summary id="boxNotesSummary">导入提示</summary>
-          <div id="boxWarnings"></div>
-        </details>
       </div>
     </section>
 
     <section id="report" class="pane" aria-labelledby="reportTitle">
       <div class="pane-head">
-        <h2 id="reportTitle"><b>03</b> 历史结果</h2>
-        <button id="export" class="text" disabled>导出 JSON ↓</button>
+        <h2 id="reportTitle"><b>02</b> 历史结果 <span id="historyCount" class="badge">0 / 20</span></h2>
+        <button type="button" id="clearHistory" class="text" disabled>清空历史</button>
+        <button type="button" id="export" class="text" disabled>导出 JSON ↓</button>
       </div>
       <div class="scroll">
-        <p id="pending" hidden>正在模拟 · 进度见底部</p>
+        <div id="runningBanner" class="running-banner" hidden>
+          <span class="dot"></span>
+          <span id="runningText">正在并发推演…</span>
+        </div>
         <p id="runError" class="notice" role="alert" hidden></p>
-        <p id="stale" class="notice" hidden>条件已变，历史结果已标为失效；请按当前条件重新模拟。</p>
         <div id="results"></div>
       </div>
     </section>
   </main>
+
   <footer>
     <div id="summary"></div>
     <div id="progress">
       <div class="between">
-        <span id="status" role="status">正在读取本地客户端…</span>
+        <span id="status" role="status">正在初始化 Rust WASM 引擎…</span>
         <code id="runs"></code>
       </div>
       <progress id="bar" aria-label="本阶段进度" hidden></progress>
     </div>
-    <button id="run" class="coral" disabled>开始模拟</button>
-    <button id="stop" hidden>■ 停止</button>
+    <button type="button" id="run" class="coral" disabled>开始模拟</button>
+    <button type="button" id="stop" hidden>■ 停止</button>
   </footer>
-  <div id="drag" hidden>松开以预览 BOX</div>
-
-  <dialog id="dialog" aria-labelledby="dialogTitle">
-    <div class="pane-head">
-      <h2 id="dialogTitle">导入 BOX</h2>
-      <button class="text" id="cancel">取消</button>
-    </div>
-    <div class="scroll">
-      <input id="file" type="file" accept=".txt,.md,text/plain,text/markdown" hidden>
-      <button id="pick" class="dropzone">选择文件或拖入 box.txt</button>
-      <div class="row-label">
-        <label for="paste">或粘贴完整原文（UTF-8）</label>
-        <button id="preview" class="text">解析预览</button>
-      </div>
-      <textarea id="paste" rows="4" placeholder="包含 ## BOX 表格的 Markdown 原文" spellcheck="false"></textarea>
-      <p id="importStatus" role="status" class="hint"></p>
-      <div id="previewData"></div>
-    </div>
-    <div class="dialog-actions">
-      <p class="hint">确认后替换本机 BOX，保留可核对的队员，重置练度修改并标记旧结果失效。</p>
-      <button id="confirm" class="coral" disabled>确认导入</button>
-    </div>
-  </dialog>
 </body>
 </html>

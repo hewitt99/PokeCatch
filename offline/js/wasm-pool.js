@@ -1,0 +1,762 @@
+/**
+ * Pure-frontend Web Worker pool for the Rust WASM battle & search engine.
+ *
+ * - Compiles `pokecatch_wasm_bg.wasm` once on the main thread and broadcasts the
+ *   compiled `WebAssembly.Module` + `game_data.json` buffer to N workers.
+ * - Shards candidate screening, 1-swap / 2-swap / Beam search, slot-order tuning,
+ *   and 200/1000-run final evaluations across all CPU cores with live progress.
+ * - Supports instant `cancelAll()` (terminating busy workers and respawning clean ones).
+ */
+
+export const TIER_CONFIG = {
+  fast: {
+    key: 'fast',
+    label: '快速 · 200 局',
+    screen: 24,
+    confirm: 48,
+    finalRuns: 200,
+    swapRounds: 8,
+    swapCands: 24,
+    beamWidth: 1,
+    twoSwap: false,
+    optimizeOrder: false,
+  },
+  deep: {
+    key: 'deep',
+    label: '深度 · 1000 局',
+    screen: 48,
+    confirm: 120,
+    finalRuns: 1000,
+    swapRounds: 10,
+    swapCands: 32,
+    beamWidth: 3,
+    twoSwap: true,
+    optimizeOrder: true,
+  },
+};
+
+function beats(a, b) {
+  const EPS = 1e-9;
+  if (Math.abs(a.rate - b.rate) > EPS) return a.rate > b.rate;
+  return a.prog > b.prog + EPS;
+}
+
+function teamSig(team) {
+  return team.map((m) => m.uid).sort().join(',');
+}
+
+function fitsTeam(fight, team, cand, pokeMap, apartMap) {
+  const elite = fight.kind === 'league' || fight.kind === 'elite' || fight.kind === 'legmega';
+  const cp = pokeMap.get(cand.id);
+  if (!cp) return false;
+  let legends = cp.is_legend ? 1 : 0;
+  for (const m of team) {
+    if (m.uid === cand.uid) return false;
+    if (apartMap.get(m.id)?.has(cand.id) || apartMap.get(cand.id)?.has(m.id)) return false;
+    const mp = pokeMap.get(m.id);
+    if (!mp) continue;
+    if (elite) {
+      if (mp.species_id === cp.species_id) return false;
+      if (mp.is_legend) legends++;
+    } else if (mp.being_id === cp.being_id) {
+      return false;
+    }
+  }
+  if (elite && legends > 1) return false;
+  return true;
+}
+
+export class WasmPool {
+  constructor(size) {
+    const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+    this.size = Math.max(2, Math.min(size || hw, 12));
+    this.wasmModule = null;
+    this.dataBytes = null;
+    this.meta = null;
+    this.fights = [];
+    this.pokemonList = [];
+    this.pokeMap = new Map();
+    this.apartMap = new Map();
+    this.workers = [];
+    this.nextId = 1;
+    this.gen = 0;
+    this.pending = new Map();
+    this.queue = [];
+    this.ready = false;
+  }
+
+  async init(onStatus) {
+    onStatus?.('正在加载本地 WASM 引擎与游戏数据…');
+    const [wasmResp, dataResp] = await Promise.all([
+      fetch('/wasm/pokecatch_wasm_bg.wasm'),
+      fetch('/data/game_data.json'),
+    ]);
+    if (!wasmResp.ok) throw new Error(`无法加载 WASM 引擎（HTTP ${wasmResp.status}），请先执行 npm run wasm:build`);
+    if (!dataResp.ok) throw new Error(`无法加载 game_data.json（HTTP ${dataResp.status}），请先执行 npm run wasm:data`);
+
+    const [wasmBuf, dataBuf] = await Promise.all([wasmResp.arrayBuffer(), dataResp.arrayBuffer()]);
+    this.wasmModule = await WebAssembly.compile(wasmBuf);
+    this.dataBytes = new Uint8Array(dataBuf);
+
+    // Parse lightweight metadata on main thread for catalog, names, and teamApart rules
+    const text = new TextDecoder('utf-8').decode(this.dataBytes);
+    const parsed = JSON.parse(text);
+    this.meta = parsed.meta || {};
+    this.fights = parsed.fights || [];
+    this.pokemonList = (parsed.pokemon || []).map((p) => ({
+      id: p.id,
+      num: p.num,
+      name: p.name,
+      types: p.types || [],
+      is_mega: !!p.is_mega,
+      is_legend: !!p.is_legend,
+      is_art: !!p.is_art,
+      base_id: p.base_id ?? p.id,
+      being_id: p.being_id ?? p.id,
+      species_id: p.species_id ?? p.id,
+    }));
+    this.pokeMap = new Map(this.pokemonList.map((p) => [p.id, p]));
+    this.apartMap = new Map();
+    for (const pair of parsed.config?.TEAM_APART || []) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const [id, list] = pair;
+      if (!this.apartMap.has(id)) this.apartMap.set(id, new Set());
+      for (const other of list || []) {
+        this.apartMap.get(id).add(other);
+        if (!this.apartMap.has(other)) this.apartMap.set(other, new Set());
+        this.apartMap.get(other).add(id);
+      }
+    }
+
+    onStatus?.(`正在启动 ${this.size} 核 Web Worker 池…`);
+    await this._spawnAll();
+    this.ready = true;
+    return { meta: this.meta, fights: this.fights, cores: this.size };
+  }
+
+  async _spawnOne() {
+    const w = new Worker('/js/wasm-worker.js', { type: 'module' });
+    const slot = { worker: w, busy: false, ready: false, currentId: null };
+    await new Promise((resolve, reject) => {
+      const onMsg = (ev) => {
+        const m = ev.data;
+        if (m?.type === 'ready') {
+          slot.ready = true;
+          w.removeEventListener('message', onMsg);
+          w.removeEventListener('error', onErr);
+          resolve();
+        } else if (m?.type === 'init-error') {
+          w.removeEventListener('message', onMsg);
+          w.removeEventListener('error', onErr);
+          reject(new Error(m.message || 'Worker 初始化失败'));
+        }
+      };
+      const onErr = (err) => {
+        w.removeEventListener('message', onMsg);
+        w.removeEventListener('error', onErr);
+        reject(new Error(err?.message || 'Worker 启动异常'));
+      };
+      w.addEventListener('message', onMsg);
+      w.addEventListener('error', onErr);
+      w.postMessage({ type: 'init', wasmModule: this.wasmModule, dataBytes: this.dataBytes });
+    });
+
+    w.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m || m.id == null) return;
+      const p = this.pending.get(m.id);
+      this.pending.delete(m.id);
+      slot.busy = false;
+      slot.currentId = null;
+      this._drain();
+      if (!p) return;
+      if (m.type === 'result') p.resolve(m.data);
+      else p.reject(new Error(m.message || 'WASM 调用失败'));
+    };
+    w.onerror = (err) => {
+      if (slot.currentId != null) {
+        const p = this.pending.get(slot.currentId);
+        this.pending.delete(slot.currentId);
+        if (p) p.reject(new Error(err?.message || 'Worker 运行异常'));
+      }
+      slot.busy = false;
+      slot.currentId = null;
+      this._drain();
+    };
+    return slot;
+  }
+
+  async _spawnAll() {
+    for (const s of this.workers) {
+      try { s.worker.terminate(); } catch {}
+    }
+    this.workers = await Promise.all(Array.from({ length: this.size }, () => this._spawnOne()));
+  }
+
+  _drain() {
+    while (this.queue.length) {
+      const idle = this.workers.find((s) => s.ready && !s.busy);
+      if (!idle) return;
+      const task = this.queue.shift();
+      if (task.gen !== this.gen) {
+        task.reject(new DOMException('已取消', 'AbortError'));
+        continue;
+      }
+      idle.busy = true;
+      idle.currentId = task.id;
+      this.pending.set(task.id, task);
+      idle.worker.postMessage({ type: 'call', id: task.id, req: task.req });
+    }
+  }
+
+  call(req, gen = this.gen) {
+    if (gen !== this.gen) {
+      return Promise.reject(new DOMException('已取消', 'AbortError'));
+    }
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      this.queue.push({ id, req, resolve, reject, gen });
+      this._drain();
+    });
+  }
+
+  /** Immediately cancel all in-flight tasks by terminating busy workers & respawning replacements. */
+  cancelAll() {
+    this.gen++;
+    const abortErr = new DOMException('已停止', 'AbortError');
+    for (const task of this.queue) task.reject(abortErr);
+    this.queue = [];
+    for (const [, p] of this.pending) p.reject(abortErr);
+    this.pending.clear();
+
+    const busyIdxs = [];
+    this.workers.forEach((s, idx) => {
+      if (s.busy) {
+        try { s.worker.terminate(); } catch {}
+        s.ready = false;
+        s.busy = false;
+        busyIdxs.push(idx);
+      }
+    });
+    if (busyIdxs.length) {
+      Promise.all(
+        busyIdxs.map(async (idx) => {
+          const fresh = await this._spawnOne();
+          this.workers[idx] = fresh;
+          this._drain();
+        }),
+      ).catch(() => {});
+    }
+  }
+
+  /** Parallel evaluation of `teams` across all workers, calling `onChunk` after each batch. */
+  async scoreTeamsParallel(fight, teams, seedStart, count, gen, onChunk) {
+    if (!teams.length) return [];
+    const chunkSize = Math.max(1, Math.ceil(teams.length / (this.size * 2)));
+    const chunks = [];
+    for (let i = 0; i < teams.length; i += chunkSize) {
+      chunks.push({ start: i, slice: teams.slice(i, i + chunkSize) });
+    }
+    const results = new Array(teams.length);
+    await Promise.all(
+      chunks.map(async ({ start, slice }) => {
+        const res = await this.call(
+          {
+            op: 'score_teams',
+            fight,
+            teams: slice.map((t) => t.map((e) => e.mon || e)),
+            seed_start: seedStart,
+            count,
+          },
+          gen,
+        );
+        for (let k = 0; k < res.length; k++) results[start + k] = res[k];
+        onChunk?.(slice.length * count);
+      }),
+    );
+    return results;
+  }
+
+  /** Parallel final evaluation of 1 team over `finalRuns` seeds (`1000..1000+finalRuns-1`). */
+  async runFinalParallel(fight, team, finalRuns, gen, onChunk) {
+    const monTeam = team.map((e) => e.mon || e);
+    const seedList = Array.from({ length: finalRuns }, (_, i) => 1000 + i);
+    const chunkSize = Math.max(10, Math.ceil(finalRuns / (this.size * 2)));
+    const chunks = [];
+    for (let i = 0; i < seedList.length; i += chunkSize) {
+      chunks.push(seedList.slice(i, i + chunkSize));
+    }
+    const parts = await Promise.all(
+      chunks.map(async (seeds) => {
+        const res = await this.call({ op: 'run_trials', fight, team: monTeam, seeds }, gen);
+        onChunk?.(seeds.length);
+        return res;
+      }),
+    );
+    const trials = parts.flatMap((p) => p.trials || []);
+    const wins = trials.filter((t) => t.win).length;
+    const errors = trials.filter((t) => t.error).length;
+    const progSum = trials.reduce((s, t) => s + (t.prog || 0), 0);
+    const winSteps = trials.filter((t) => t.win).map((t) => t.steps || 0);
+    const stepsAvg = winSteps.length
+      ? winSteps.reduce((s, x) => s + x, 0) / winSteps.length
+      : trials.length
+        ? trials.reduce((s, t) => s + (t.steps || 0), 0) / trials.length
+        : 0;
+    return {
+      n: trials.length,
+      wins,
+      rate: trials.length ? wins / trials.length : 0,
+      pct: trials.length ? +((wins / trials.length) * 100).toFixed(1) : 0,
+      prog: trials.length ? progSum / trials.length : 0,
+      score: wins + 0.5 * progSum,
+      stepsAvg,
+      errors,
+      trials,
+    };
+  }
+
+  /**
+   * Build standardized FightSpec for a catalog entry (applies static template fields for timed events).
+   */
+  buildFightSpec(entry) {
+    const tpl = entry.template || {};
+    const spec = {
+      key: entry.key,
+      kind: entry.kind,
+      id: entry.id || 0,
+      foe: entry.foe || tpl.boss || entry.id || 0,
+      reg: entry.reg || '',
+      tier: entry.tier || 0,
+      chroma: entry.chroma || 0,
+      step: entry.step || 0,
+      ch: entry.ch || 0,
+      from: entry.from || 0,
+      mch: entry.mch || null,
+      weather: tpl.weather || entry.weather || null,
+      is_night: !!tpl.is_night,
+      phase: entry.phase || null,
+    };
+    if (entry.kind === 'raid') {
+      spec.raid_boss = tpl.boss || entry.foe || entry.id || 150;
+      const offers = tpl.offers || [];
+      const picks = new Set(tpl.pick || offers.slice(0, 2).map((o) => o.key));
+      spec.raid_allies = offers
+        .filter((o) => picks.has(o.key))
+        .flatMap((o) => o.mons || [])
+        .map((m, i) => ({
+          uid: `ra${i}`,
+          id: m.id,
+          level: m.level || 100,
+          rank: m.rank || 0,
+          shiny: !!m.shiny,
+        }));
+    }
+    if (entry.kind === 'candy') {
+      spec.candy_type = tpl.type || 'fire';
+      spec.candy_day = tpl.day || '2026-01-01';
+      spec.candy_start = 1;
+      spec.candy_dex_max = 493;
+      spec.candy_max_floor = 200;
+    }
+    if (entry.kind === 'wb' && entry.phase === 'shield') {
+      spec.wb_boost = 1.0;
+    }
+    return spec;
+  }
+
+  /**
+   * Full-dex parallel recommend search (`recommend` ladder 0..rankCap, stop at lowest 100% win rank).
+   * Shards every search round + 200/1000 final evaluation across all Web Workers.
+   */
+  async runRecommend(entry, { tier = 'fast', excludeIds = [], onProgress } = {}) {
+    const gen = this.gen;
+    const t0 = performance.now();
+    const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
+    const fight = this.buildFightSpec(entry);
+    const banned = [...new Set((excludeIds || []).map(Number).filter(Number.isInteger))];
+
+    // Special case 1: WorldBoss Shield (deterministic damage planner over full dex at Lv.100 Rank 5)
+    if (fight.kind === 'wb' && fight.phase === 'shield') {
+      onProgress?.({ label: '计算世界首领护盾最高伤害阵容…', runs: 1, total: 1 });
+      const poolResp = await this.call(
+        { op: 'recommend_pool', fight, rank: 5, exclude_ids: banned, limit: 120 },
+        gen,
+      );
+      const wb = await this.call(
+        {
+          op: 'wb_shield',
+          pool: poolResp.pool.map((e) => e.mon || e),
+          left: 3,
+          boost: fight.wb_boost || 1.0,
+        },
+        gen,
+      );
+      const bestTeam = wb.teams?.[0]?.team || [];
+      return {
+        mode: 'wb-shield',
+        fight: entry.key,
+        title: entry.title,
+        kind: entry.kind,
+        tier: cfg.key,
+        tierLabel: cfg.label,
+        excludeIds: banned,
+        rank: 5,
+        stable: true,
+        damage: wb.teams?.[0]?.expected || 0,
+        low: wb.teams?.[0]?.low || 0,
+        high: wb.teams?.[0]?.high || 0,
+        totalDamage: wb.total_expected || 0,
+        wbTeams: wb.teams || [],
+        team: bestTeam.map((m) => this._enrichMon(m)),
+        ladder: [],
+        totalRuns: 0,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
+    // Special case 2: Candy Factory (probe screen + parallel full-depth trials)
+    if (fight.kind === 'candy') {
+      const depthRuns = tier === 'deep' ? 80 : 40;
+      let runsDone = 0;
+      const report = (label, est) => onProgress?.({ label, runs: runsDone, total: Math.max(runsDone, est) });
+      report('构建糖果工厂全图鉴候选池…', depthRuns + 60);
+      const poolResp = await this.call(
+        { op: 'recommend_pool', fight, rank: 5, exclude_ids: banned, limit: 48 },
+        gen,
+      );
+      const bestTeam = poolResp.seeds?.[0] || poolResp.pool.slice(0, 6);
+      const seedList = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
+      const chunkSize = Math.max(4, Math.ceil(depthRuns / (this.size * 2)));
+      const chunks = [];
+      for (let i = 0; i < seedList.length; i += chunkSize) chunks.push(seedList.slice(i, i + chunkSize));
+      const parts = await Promise.all(
+        chunks.map(async (seeds) => {
+          const r = await this.call(
+            { op: 'candy_trials', fight, team: bestTeam.map((e) => e.mon || e), seeds },
+            gen,
+          );
+          runsDone += seeds.length;
+          report(`糖果工厂深度模拟 (${runsDone}/${depthRuns})`, depthRuns);
+          return r;
+        }),
+      );
+      const allTrials = parts.flatMap((p) => p.trials || []);
+      const floors = allTrials.map((t) => t.floor).sort((a, b) => a - b);
+      const mean = floors.length ? floors.reduce((a, b) => a + b, 0) / floors.length : 0;
+      const p50 = floors.length ? floors[Math.floor(floors.length / 2)] : 0;
+      const reach = (th) => (floors.length ? +(floors.filter((f) => f >= th).length / floors.length * 100).toFixed(1) : 0);
+      return {
+        mode: 'candy',
+        fight: entry.key,
+        title: entry.title,
+        kind: entry.kind,
+        tier: cfg.key,
+        tierLabel: cfg.label,
+        excludeIds: banned,
+        rank: 5,
+        stable: false,
+        depth: +mean.toFixed(1),
+        median: p50,
+        reach: { f10: reach(10), f20: reach(20), f40: reach(40) },
+        n: floors.length,
+        team: bestTeam.map((e) => this._enrichMon(e.mon || e)),
+        ladder: [],
+        totalRuns: runsDone,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
+    // Standard full-dex recommend rank ladder (`0..rankCap`, stop at lowest 100% win rank)
+    const cap = (fight.kind === 'elite' || fight.kind === 'league') && fight.tier > 0 ? Math.min(5, fight.tier) : 5;
+    let grandRuns = 0;
+    const ladder = [];
+    let bestOverall = null;
+
+    for (let rank = 0; rank <= cap; rank++) {
+      if (gen !== this.gen) throw new DOMException('已停止', 'AbortError');
+      let rankRuns = 0;
+      let rankEst = cfg.finalRuns + cfg.screen * 40 + cfg.confirm * 8;
+      const emit = (phase) => {
+        onProgress?.({
+          label: `${rank} 阶 · ${phase}`,
+          rank,
+          runs: rankRuns,
+          total: Math.max(rankRuns, rankEst),
+        });
+      };
+      emit('生成候选池');
+
+      const poolResp = await this.call(
+        { op: 'recommend_pool', fight, rank, exclude_ids: banned, limit: Math.max(48, cfg.swapCands + 12) },
+        gen,
+      );
+      const pool = poolResp.pool || [];
+      const seeds = poolResp.seeds || [];
+      if (!seeds.length) continue;
+
+      const screenCache = new Map();
+      emit(`初筛 ${seeds.length} 组种子队`);
+      const seedStats = await this.scoreTeamsParallel(fight, seeds, 0, cfg.screen, gen, (n) => {
+        rankRuns += n;
+        grandRuns += n;
+        emit(`初筛种子队`);
+      });
+      const rankedSeeds = seeds.map((s, i) => {
+        screenCache.set(teamSig(s.map((e) => e.mon || e)), seedStats[i]);
+        return { team: s, stats: seedStats[i] };
+      });
+      rankedSeeds.sort((a, b) => (beats(a.stats, b.stats) ? -1 : beats(b.stats, a.stats) ? 1 : 0));
+
+      const toConfirm = rankedSeeds.slice(0, Math.max(2, cfg.beamWidth)).map((x) => x.team);
+      emit(`确认前 ${toConfirm.length} 组`);
+      const confirmStats = await this.scoreTeamsParallel(fight, toConfirm, 100, cfg.confirm, gen, (n) => {
+        rankRuns += n;
+        grandRuns += n;
+        emit(`确认种子队`);
+      });
+      let beam = toConfirm
+        .map((t, i) => ({ team: t, stats: confirmStats[i] }))
+        .sort((a, b) => (beats(a.stats, b.stats) ? -1 : beats(b.stats, a.stats) ? 1 : 0))
+        .slice(0, cfg.beamWidth);
+
+      // Iterative 1-swap hill climbing (Beam width 1 for Fast, 3 for Deep)
+      const cands = pool.slice(0, cfg.swapCands);
+      for (let round = 1; round <= cfg.swapRounds; round++) {
+        if (beam[0].stats.wins === beam[0].stats.n && beam[0].stats.n > 0) break;
+
+        const seen = new Set(beam.map((b) => teamSig(b.team.map((e) => e.mon || e))));
+        const uncached = [];
+        const cached = [];
+
+        for (const bItem of beam) {
+          const base = bItem.team;
+          for (let slot = 0; slot < base.length; slot++) {
+            const without = base.filter((_, idx) => idx !== slot);
+            const withoutMons = without.map((e) => e.mon || e);
+            for (const cand of cands) {
+              const cm = cand.mon || cand;
+              if (!fitsTeam(fight, withoutMons, cm, this.pokeMap, this.apartMap)) continue;
+              const trial = [...without.slice(0, slot), cand, ...without.slice(slot)];
+              const sig = teamSig(trial.map((e) => e.mon || e));
+              if (seen.has(sig)) continue;
+              seen.add(sig);
+              const hit = screenCache.get(sig);
+              if (hit) cached.push({ team: trial, stats: hit });
+              else uncached.push({ team: trial, sig });
+            }
+          }
+        }
+
+        if (!uncached.length && !cached.length) break;
+        rankEst = rankRuns + uncached.length * cfg.screen + cfg.confirm * 4 + cfg.finalRuns;
+        emit(`第 ${round} 轮换人初筛 (${uncached.length} 组)`);
+
+        const freshStats = await this.scoreTeamsParallel(
+          fight,
+          uncached.map((u) => u.team),
+          0,
+          cfg.screen,
+          gen,
+          (n) => {
+            rankRuns += n;
+            grandRuns += n;
+            emit(`第 ${round} 轮换人初筛`);
+          },
+        );
+        const allScreened = [...cached];
+        for (let i = 0; i < uncached.length; i++) {
+          screenCache.set(uncached[i].sig, freshStats[i]);
+          allScreened.push({ team: uncached[i].team, stats: freshStats[i] });
+        }
+        allScreened.sort((a, b) => (beats(a.stats, b.stats) ? -1 : beats(b.stats, a.stats) ? 1 : 0));
+
+        const topConfirm = allScreened.slice(0, Math.max(4, cfg.beamWidth * 3)).map((x) => x.team);
+        emit(`第 ${round} 轮换人确认`);
+        const cStats = await this.scoreTeamsParallel(fight, topConfirm, 100, cfg.confirm, gen, (n) => {
+          rankRuns += n;
+          grandRuns += n;
+          emit(`第 ${round} 轮换人确认`);
+        });
+
+        const prevBest = beam[0].stats;
+        let improved = false;
+        const merged = [...beam];
+        for (let i = 0; i < topConfirm.length; i++) {
+          if (beats(cStats[i], prevBest)) improved = true;
+          merged.push({ team: topConfirm[i], stats: cStats[i] });
+        }
+        merged.sort((a, b) => (beats(a.stats, b.stats) ? -1 : beats(b.stats, a.stats) ? 1 : 0));
+        const dedup = [];
+        const bSigs = new Set();
+        for (const item of merged) {
+          const s = teamSig(item.team.map((e) => e.mon || e));
+          if (!bSigs.has(s)) {
+            bSigs.add(s);
+            dedup.push(item);
+            if (dedup.length >= cfg.beamWidth) break;
+          }
+        }
+        beam = dedup;
+        if (!improved) break;
+      }
+
+      // Deep tier: 2-swap local-optimum escape if not yet 100% confirm win
+      if (cfg.twoSwap && beam[0].stats.wins < beam[0].stats.n && beam[0].team.length >= 2) {
+        const base = beam[0].team;
+        const twoCands = pool.slice(0, 14);
+        const seenTwo = new Set([teamSig(base.map((e) => e.mon || e))]);
+        const twoBatch = [];
+        for (let s1 = 0; s1 < base.length; s1++) {
+          for (let s2 = s1 + 1; s2 < base.length; s2++) {
+            const rem = base.filter((_, idx) => idx !== s1 && idx !== s2);
+            const remMons = rem.map((e) => e.mon || e);
+            for (let i = 0; i < twoCands.length; i++) {
+              const c1 = twoCands[i];
+              const m1 = c1.mon || c1;
+              if (!fitsTeam(fight, remMons, m1, this.pokeMap, this.apartMap)) continue;
+              const with1 = [...rem, c1];
+              const with1Mons = [...remMons, m1];
+              for (let j = i + 1; j < twoCands.length; j++) {
+                const c2 = twoCands[j];
+                const m2 = c2.mon || c2;
+                if (!fitsTeam(fight, with1Mons, m2, this.pokeMap, this.apartMap)) continue;
+                const candTeam = [...with1, c2];
+                const sig = teamSig(candTeam.map((e) => e.mon || e));
+                if (seenTwo.has(sig) || screenCache.has(sig)) continue;
+                seenTwo.add(sig);
+                twoBatch.push({ team: candTeam, sig });
+              }
+            }
+          }
+        }
+        if (twoBatch.length) {
+          rankEst = rankRuns + twoBatch.length * cfg.screen + cfg.confirm * 6 + cfg.finalRuns;
+          emit(`深度 2-swap 搜索 (${twoBatch.length} 组)`);
+          const tStats = await this.scoreTeamsParallel(
+            fight,
+            twoBatch.map((x) => x.team),
+            0,
+            cfg.screen,
+            gen,
+            (n) => {
+              rankRuns += n;
+              grandRuns += n;
+              emit('深度 2-swap 搜索');
+            },
+          );
+          const twoRanked = twoBatch
+            .map((x, i) => ({ team: x.team, stats: tStats[i] }))
+            .sort((a, b) => (beats(a.stats, b.stats) ? -1 : beats(b.stats, a.stats) ? 1 : 0));
+          const topTwo = twoRanked.slice(0, 6).map((x) => x.team);
+          const twoConf = await this.scoreTeamsParallel(fight, topTwo, 100, cfg.confirm, gen, (n) => {
+            rankRuns += n;
+            grandRuns += n;
+            emit('深度 2-swap 确认');
+          });
+          for (let i = 0; i < topTwo.length; i++) {
+            if (beats(twoConf[i], beam[0].stats)) {
+              beam[0] = { team: topTwo[i], stats: twoConf[i] };
+            }
+          }
+        }
+      }
+
+      // Deep tier: 6-mon lead / slot-order optimization
+      let bestTeam = beam[0].team;
+      let bestConfirm = beam[0].stats;
+      if (cfg.optimizeOrder && bestTeam.length >= 2 && bestConfirm.wins < bestConfirm.n) {
+        const perms = [];
+        for (let lead = 1; lead < bestTeam.length; lead++) {
+          const p = [...bestTeam];
+          [p[0], p[lead]] = [p[lead], p[0]];
+          perms.push(p);
+        }
+        for (let i = 1; i < bestTeam.length - 1; i++) {
+          const p = [...bestTeam];
+          [p[i], p[i + 1]] = [p[i + 1], p[i]];
+          perms.push(p);
+        }
+        if (perms.length) {
+          emit(`优化 6 人站位顺序`);
+          const pStats = await this.scoreTeamsParallel(fight, perms, 100, cfg.confirm, gen, (n) => {
+            rankRuns += n;
+            grandRuns += n;
+            emit('优化站位顺序');
+          });
+          for (let i = 0; i < perms.length; i++) {
+            if (beats(pStats[i], bestConfirm)) {
+              bestTeam = perms[i];
+              bestConfirm = pStats[i];
+            }
+          }
+        }
+      }
+
+      // Final 200 / 1000 evaluation across all workers
+      rankEst = rankRuns + cfg.finalRuns;
+      emit(`定稿 ${cfg.finalRuns} 局验证`);
+      const finalStats = await this.runFinalParallel(fight, bestTeam, cfg.finalRuns, gen, (n) => {
+        rankRuns += n;
+        grandRuns += n;
+        emit(`定稿 ${cfg.finalRuns} 局验证`);
+      });
+
+      const stable = finalStats.n > 0 && finalStats.wins === finalStats.n;
+      ladder.push({
+        rank,
+        wins: finalStats.wins,
+        n: finalStats.n,
+        pct: finalStats.pct,
+        prog: finalStats.prog,
+        stable,
+      });
+
+      if (!bestOverall || beats(finalStats, bestOverall.stats)) {
+        bestOverall = { rank, team: bestTeam, stats: finalStats, stable };
+      }
+      if (stable) break;
+    }
+
+    if (!bestOverall) throw new Error('当前禁用条件下没有可用候选阵容，请减少禁用物种');
+
+    return {
+      mode: 'recommend',
+      fight: entry.key,
+      title: entry.title,
+      kind: entry.kind,
+      tier: cfg.key,
+      tierLabel: cfg.label,
+      excludeIds: banned,
+      rank: bestOverall.rank,
+      stable: bestOverall.stable,
+      wins: bestOverall.stats.wins,
+      n: bestOverall.stats.n,
+      pct: bestOverall.stats.pct,
+      prog: bestOverall.stats.prog,
+      stepsAvg: +bestOverall.stats.stepsAvg.toFixed(1),
+      errors: bestOverall.stats.errors,
+      team: bestOverall.team.map((e) => this._enrichMon(e.mon || e)),
+      ladder,
+      totalRuns: grandRuns,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  _enrichMon(m) {
+    const p = this.pokeMap.get(m.id);
+    return {
+      uid: m.uid,
+      id: m.id,
+      num: p?.num ?? m.id,
+      base_id: p?.base_id ?? m.id,
+      name: p?.name || `#${m.id}`,
+      types: p?.types || [],
+      level: m.level,
+      rank: m.rank || 0,
+      shiny: !!m.shiny,
+      is_mega: !!p?.is_mega,
+      is_legend: !!p?.is_legend,
+    };
+  }
+}
