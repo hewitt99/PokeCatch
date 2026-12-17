@@ -1,13 +1,14 @@
 //! JSON ABI exposed to Web Workers and Node.js via wasm-bindgen.
 
-use crate::battle::{run_trial, FightSpec, MonInput, TrialResult};
+use crate::battle::{run_trial, run_xp_trial, FightSpec, MonInput, TrialResult};
 use crate::data::GameData;
 use crate::modes::{
     run_candy_floor_trial, run_candy_trial, summarize_candy_depth, wb_evaluate, wb_plan,
 };
 use crate::search::{
-    build_recommend_pool, build_seed_teams, eval_team_summary, rank_cap_for, search_box,
-    search_recommend, search_target, EvalStats, PoolEntry, SearchTier,
+    build_recommend_pool_ex, build_seed_teams, eval_team_summary, rank_cap_for, search_box,
+    search_recommend, search_recommend_ex, search_target, EvalStats, ExcludeKey, PoolEntry,
+    SearchTier,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -42,6 +43,14 @@ enum ApiRequest {
         #[serde(default)]
         trace: bool,
     },
+    #[serde(rename = "xp_trials")]
+    XpTrials {
+        fight: FightSpec,
+        team: Vec<MonInput>,
+        seeds: Vec<i32>,
+        #[serde(default)]
+        trace: bool,
+    },
     #[serde(rename = "score_teams")]
     ScoreTeams {
         fight: FightSpec,
@@ -53,6 +62,10 @@ enum ApiRequest {
     RecommendPool {
         fight: FightSpec,
         rank: u8,
+        /// Precise `(id, shiny)` bans — preferred by the offline UI.
+        #[serde(default)]
+        exclude: Vec<ExcludeKey>,
+        /// Legacy: each id bans both shiny=false and shiny=true (no base expand).
         #[serde(default)]
         exclude_ids: Vec<i32>,
         #[serde(default = "default_pool_limit")]
@@ -63,6 +76,8 @@ enum ApiRequest {
         fight: FightSpec,
         #[serde(default)]
         tier: SearchTier,
+        #[serde(default)]
+        exclude: Vec<ExcludeKey>,
         #[serde(default)]
         exclude_ids: Vec<i32>,
         #[serde(default)]
@@ -144,6 +159,30 @@ struct RunTrialsResponse {
 }
 
 #[derive(Serialize)]
+struct XpTrialRow {
+    seed: i32,
+    xp: i64,
+    steps: i32,
+    win: bool,
+    prog: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    trace: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct XpTrialsResponse {
+    trials: Vec<XpTrialRow>,
+    n: usize,
+    avg_xp: f64,
+    avg_steps: f64,
+    win_rate: f64,
+    xp_on_win: f64,
+    xp_eff: f64,
+}
+
+#[derive(Serialize)]
 struct RecommendPoolResponse {
     rank: u8,
     rank_cap: u8,
@@ -207,6 +246,53 @@ pub fn handle_json_request(gd: &GameData, req_json: &str) -> Result<String, Stri
             })
             .map_err(|e| e.to_string())
         }
+        ApiRequest::XpTrials {
+            fight,
+            team,
+            seeds,
+            trace,
+        } => {
+            let mut trials = Vec::with_capacity(seeds.len());
+            let mut xp_sum = 0.0_f64;
+            let mut step_sum = 0.0_f64;
+            let mut wins = 0usize;
+            let mut xp_win = 0.0_f64;
+            for seed in seeds {
+                let r = run_xp_trial(&fight, &team, seed, gd, trace);
+                let xp = r.xp.unwrap_or(0);
+                xp_sum += xp as f64;
+                step_sum += (r.steps.max(1)) as f64;
+                if r.win {
+                    wins += 1;
+                    xp_win += xp as f64;
+                }
+                trials.push(XpTrialRow {
+                    seed: r.seed,
+                    xp,
+                    steps: r.steps,
+                    win: r.win,
+                    prog: r.prog,
+                    error: r.error,
+                    trace: r.trace,
+                });
+            }
+            let n = trials.len();
+            let avg_xp = if n > 0 { xp_sum / (n as f64) } else { 0.0 };
+            let avg_steps = if n > 0 { step_sum / (n as f64) } else { 0.0 };
+            let win_rate = if n > 0 { (wins as f64) / (n as f64) } else { 0.0 };
+            let xp_on_win = if wins > 0 { xp_win / (wins as f64) } else { 0.0 };
+            let xp_eff = avg_xp / avg_steps.max(1.0);
+            serde_json::to_string(&XpTrialsResponse {
+                trials,
+                n,
+                avg_xp,
+                avg_steps,
+                win_rate,
+                xp_on_win,
+                xp_eff,
+            })
+            .map_err(|e| e.to_string())
+        }
         ApiRequest::ScoreTeams {
             fight,
             teams,
@@ -222,10 +308,11 @@ pub fn handle_json_request(gd: &GameData, req_json: &str) -> Result<String, Stri
         ApiRequest::RecommendPool {
             fight,
             rank,
+            exclude,
             exclude_ids,
             limit,
         } => {
-            let mut pool = build_recommend_pool(&fight, rank, &exclude_ids, gd);
+            let mut pool = build_recommend_pool_ex(&fight, rank, &exclude, &exclude_ids, gd);
             let seeds = build_seed_teams(&fight, &pool, gd);
             pool.truncate(limit.max(12));
             serde_json::to_string(&RecommendPoolResponse {
@@ -239,10 +326,11 @@ pub fn handle_json_request(gd: &GameData, req_json: &str) -> Result<String, Stri
         ApiRequest::SearchRecommend {
             fight,
             tier,
+            exclude,
             exclude_ids,
             rank_override,
         } => {
-            let res = search_recommend(&fight, tier, &exclude_ids, rank_override, gd)
+            let res = search_recommend_ex(&fight, tier, &exclude, &exclude_ids, rank_override, gd)
                 .ok_or_else(|| "无可用候选阵容".to_string())?;
             serde_json::to_string(&res).map_err(|e| e.to_string())
         }
@@ -424,6 +512,14 @@ mod tests {
             wb_boost: None,
             shiny_bonuses: Default::default(),
             trainer_key: None,
+            route_grind: false,
+            track_xp: false,
+            xp_region: None,
+            xp_level_cap: None,
+            xp_buff_mult: None,
+            buddy_uid: None,
+            buddy_ko: 0,
+            wild_count: 0,
         }
     }
 
@@ -439,6 +535,7 @@ mod tests {
             uid: "m1".to_string(),
             id: 150,
             level: 100,
+            xp: 0,
             rank: 0,
             shiny: false,
             taste: None,
@@ -453,12 +550,12 @@ mod tests {
     fn wb_shield_and_candy_smoke() {
         let gd = load_gd();
         let team = vec![
-            MonInput { uid: "a1".into(), id: 150, level: 100, rank: 2, shiny: true, taste: None, ban: vec![] },
-            MonInput { uid: "a2".into(), id: 384, level: 100, rank: 0, shiny: false, taste: None, ban: vec![] },
-            MonInput { uid: "a3".into(), id: 445, level: 100, rank: 1, shiny: false, taste: None, ban: vec![] },
-            MonInput { uid: "a4".into(), id: 248, level: 100, rank: 0, shiny: false, taste: None, ban: vec![] },
-            MonInput { uid: "a5".into(), id: 149, level: 100, rank: 0, shiny: false, taste: None, ban: vec![] },
-            MonInput { uid: "a6".into(), id: 376, level: 100, rank: 0, shiny: false, taste: None, ban: vec![] },
+            MonInput { uid: "a1".into(), id: 150, level: 100, xp: 0, rank: 2, shiny: true, taste: None, ban: vec![] },
+            MonInput { uid: "a2".into(), id: 384, level: 100, xp: 0, rank: 0, shiny: false, taste: None, ban: vec![] },
+            MonInput { uid: "a3".into(), id: 445, level: 100, xp: 0, rank: 1, shiny: false, taste: None, ban: vec![] },
+            MonInput { uid: "a4".into(), id: 248, level: 100, xp: 0, rank: 0, shiny: false, taste: None, ban: vec![] },
+            MonInput { uid: "a5".into(), id: 149, level: 100, xp: 0, rank: 0, shiny: false, taste: None, ban: vec![] },
+            MonInput { uid: "a6".into(), id: 376, level: 100, xp: 0, rank: 0, shiny: false, taste: None, ban: vec![] },
         ];
         let plan = wb_plan(&team, 1.0, 0.5, &gd);
         assert!(plan.dur >= 20.0 && plan.dur <= 80.0);
@@ -473,6 +570,34 @@ mod tests {
         let cr = run_candy_trial(&cf, &team, 1000, &gd);
         assert!(cr.error.is_none(), "candy err: {:?}", cr.error);
         assert!(cr.floor >= 1);
+    }
+
+    #[test]
+    fn xp_trials_league_and_wild_smoke() {
+        let gd = load_gd();
+        // League chapter (Kanto ch 9: Lorelei)
+        let mut f = base_fight("gym:9", "gym", 0, 0, "kanto");
+        f.ch = 9;
+        f.from = 9;
+        f.xp_region = Some("kanto".to_string());
+        let team = vec![
+            MonInput { uid: "c1".into(), id: 150, level: 100, xp: 0, rank: 0, shiny: false, taste: None, ban: vec![] },
+            MonInput { uid: "t1".into(), id: 25, level: 40, xp: 0, rank: 0, shiny: false, taste: None, ban: vec![] },
+        ];
+        let r = run_xp_trial(&f, &team, 200, &gd, false);
+        assert!(r.error.is_none(), "league xp err: {:?}", r.error);
+        assert!(r.win, "expected Lv.100 Mewtwo to carry ch 9");
+        assert!(r.xp.unwrap_or(0) > 1000, "expected positive XP, got {:?}", r.xp);
+
+        // Non-league wild grind chapter (Johto ch 20: Lake of Rage)
+        let mut rw = base_fight("route:20", "gym", 0, 0, "johto");
+        rw.ch = 20;
+        rw.from = 20;
+        rw.route_grind = true;
+        rw.xp_region = Some("johto".to_string());
+        let r2 = run_xp_trial(&rw, &team, 200, &gd, false);
+        assert!(r2.error.is_none(), "wild route xp err: {:?}", r2.error);
+        assert!(r2.xp.unwrap_or(0) > 0, "expected positive wild route XP, got {:?}", r2.xp);
     }
 
     #[test]

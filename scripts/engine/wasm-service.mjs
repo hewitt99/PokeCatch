@@ -88,6 +88,94 @@ function parseTeamTokens(raw) {
   return (Array.isArray(raw) ? raw : String(raw).split(',')).map((s) => String(s).trim()).filter(Boolean);
 }
 
+function parseXpSeeds(raw) {
+  if (raw == null || raw === '') return Array.from({ length: 16 }, (_, i) => 200 + i);
+  const s = String(raw).trim();
+  const range = /^(\d+)\.\.(\d+)$/.exec(s);
+  if (range) {
+    const a = Number(range[1]);
+    const b = Number(range[2]);
+    check(b >= a && b - a < 10000, `无效的 --seeds 范围：${s}`);
+    return Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  }
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    check(n > 0 && n <= 10000, `无效的 --seeds 数量：${s}`);
+    return Array.from({ length: n }, (_, i) => 200 + i);
+  }
+  const list = s.split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 0);
+  check(list.length > 0, `无效的 --seeds 列表：${s}`);
+  return list;
+}
+
+function parseInlineXpTeam(gd, tokens, levelMode) {
+  const maxLv = gd.config?.MAX_LEVEL || 100;
+  return tokens.map((tok, i) => {
+    const m = /^#?(\d+)(?:@(\d+))?(?::(\d+))?(?::(shiny|1|true))?$/i.exec(tok);
+    check(m, `无效的 --team 规格（需要 id@lv[:rank[:shiny]] 或提供 --box）：${tok}`);
+    const id = Number(m[1]);
+    check(gd._pokeById.has(id), `未知宝可梦编号：#${id}`);
+    const lv = levelMode === 'max' ? maxLv : Number(m[2] || maxLv);
+    const rank = Number(m[3] || 0);
+    const shiny = !!m[4];
+    return { uid: `x${i + 1}`, id, level: lv, xp: 0, rank, shiny, taste: null, ban: [], away: false };
+  });
+}
+
+function resolveXpFight(gd, fightKey, snap) {
+  const m = /^(gym|route):(\d+)$/.exec(String(fightKey || '').trim());
+  if (m) {
+    const routeGrind = m[1] === 'route';
+    const ch = Number(m[2]);
+    const lc = Array.isArray(gd.league_chapters)
+      ? gd.league_chapters.find((c) => c.ch === ch)
+      : gd.league_chapters?.[String(ch)];
+    const sc = Array.isArray(gd.story_chapters)
+      ? gd.story_chapters.find((c) => c.ch === ch)
+      : gd.story_chapters?.[String(ch)];
+    check(lc || sc, `未知练级章节：${fightKey}`);
+    const reg = (lc || sc).reg || 'kanto';
+    const entry = {
+      key: fightKey,
+      kind: 'gym',
+      ch,
+      from: ch,
+      reg,
+      gym: !routeGrind,
+      routeGrind,
+      title: `${routeGrind ? '野外刷级' : '道馆/联盟'} Ch.${ch} (${reg})`,
+    };
+    const spec = {
+      key: fightKey,
+      kind: 'gym',
+      id: 0,
+      foe: 0,
+      reg,
+      tier: 0,
+      chroma: 0,
+      step: 0,
+      ch,
+      from: ch,
+      mch: null,
+      weather: snap?.weather || null,
+      is_night: !!snap?.is_night,
+      phase: null,
+      shiny_bonuses: {},
+      route_grind: routeGrind,
+      track_xp: true,
+      xp_region: snap?.xpRegion || reg,
+      xp_level_cap: snap?.levelCap || gd.config?.MAX_LEVEL || 100,
+      xp_buff_mult: Number(snap?.xpBuffMult || 1),
+      wild_count: Number(snap?.wildCount || 0),
+      trainer_key: snap?.trainerKey || ':',
+    };
+    return { entry, spec };
+  }
+  const existing = gd._fightByKey.get(fightKey);
+  check(existing, `未知场次：${fightKey}`);
+  return { entry: existing, spec: null };
+}
+
 function resolveTeamSelection(doc, tokens) {
   const byUid = new Map(doc.rows.map((r) => [r.uid, r]));
   const byLine = new Map(doc.rows.map((r) => [String(r.line), r]));
@@ -385,7 +473,10 @@ export function createWasmService({ poolSize } = {}) {
     }
 
     check(input.fight, '缺少 --fight 场次键');
-    const entry = gd._fightByKey.get(input.fight);
+    const teamTokens = parseTeamTokens(input.team);
+    const mode = input.mode || (teamTokens.length ? 'manual' : 'search');
+    const xpResolved = mode === 'xp' ? resolveXpFight(gd, input.fight, input.snapshot) : null;
+    const entry = xpResolved ? xpResolved.entry : gd._fightByKey.get(input.fight);
     check(entry, `未知场次：${input.fight}`);
 
     const whenMs = input.when ? Date.parse(input.when) : Date.now();
@@ -396,17 +487,19 @@ export function createWasmService({ poolSize } = {}) {
     const warnings = [...snapWarnings];
 
     const excludeIds = parseExcludeIds(input.exclude);
-    const teamTokens = parseTeamTokens(input.team);
-    const mode = input.mode || (teamTokens.length ? 'manual' : 'search');
     const levelMode =
-      mode === 'recommend' || mode === 'target' ? 'max' : input.level === 'real' ? 'real' : 'max';
+      mode === 'recommend' || mode === 'target'
+        ? 'max'
+        : mode === 'xp'
+          ? (input.level === 'max' ? 'max' : 'real')
+          : input.level === 'real' ? 'real' : 'max';
     const tier = ['parity', 'fast', 'deep'].includes(input.tier)
       ? input.tier
       : mode === 'manual'
         ? 'parity'
         : 'fast';
 
-    // Parse BOX if provided (optional for `recommend` mode)
+    // Parse BOX if provided (optional for `recommend` and `xp` modes)
     let doc = null;
     const shinyBonuses = {};
     const awaySet = new Set(snap?.away || []);
@@ -417,11 +510,13 @@ export function createWasmService({ poolSize } = {}) {
         const rk = REGION_ZH.get(b.region);
         if (rk) shinyBonuses[rk] = b.bonus;
       }
-    } else if (mode !== 'recommend') {
+    } else if (mode !== 'recommend' && mode !== 'xp') {
       throw new Error(`模式 ${mode} 需要提供 --box 文件`);
     }
 
-    const fight = buildFightSpec(entry, snap, whenMs, shinyBonuses);
+    const fight = xpResolved?.spec
+      ? { ...xpResolved.spec, shiny_bonuses: shinyBonuses }
+      : buildFightSpec(entry, snap, whenMs, shinyBonuses);
 
     const toPoolEntry = (row) => {
       const strength = snap?.taste?.[row.uid];
@@ -433,6 +528,7 @@ export function createWasmService({ poolSize } = {}) {
         uid: row.uid,
         id: row.id,
         level: levelMode === 'max' ? gd.config?.MAX_LEVEL || 100 : row.level,
+        xp: 0,
         rank: row.rank || 0,
         shiny: !!row.shiny,
         taste,
@@ -442,7 +538,11 @@ export function createWasmService({ poolSize } = {}) {
     };
 
     const boxEntries = doc ? doc.rows.map(toPoolEntry) : [];
-    const selectedTeam = doc && teamTokens.length ? resolveTeamSelection(doc, teamTokens).map(toPoolEntry) : [];
+    const selectedTeam = doc && teamTokens.length
+      ? resolveTeamSelection(doc, teamTokens).map(toPoolEntry)
+      : mode === 'xp' && teamTokens.length
+        ? parseInlineXpTeam(gd, teamTokens, levelMode)
+        : [];
 
     const out = {
       version,
@@ -607,6 +707,20 @@ export function createWasmService({ poolSize } = {}) {
           trials: l.trials,
         }),
       );
+    } else if (mode === 'xp') {
+      check(selectedTeam.length > 0, '练级 xp 模式需要通过 --team 指定队员（例如 150@100,25@12:1 或配合 --box）');
+      const seeds = parseXpSeeds(input.seeds);
+      const xpFight = { ...fight, track_xp: true };
+      onProgress?.({ label: `WASM 练级 XP (${seeds.length} 局)`, runs: 0, total: seeds.length });
+      const res = await pool.call(
+        { op: 'xp_trials', fight: xpFight, team: selectedTeam, seeds },
+        signal,
+      );
+      onProgress?.({ label: `WASM 练级 XP (${seeds.length} 局)`, runs: seeds.length, total: seeds.length });
+      out.xp = {
+        ...res,
+        team: formatTeamRow(gd, selectedTeam, {}).team,
+      };
     } else {
       throw new Error(`未知模拟模式：${mode}`);
     }

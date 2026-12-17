@@ -229,6 +229,99 @@ pub struct LeagueChapterEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct ClassPoolSpec {
+    pub f: bool,
+    pub duo: bool,
+    pub pool: Vec<WildPoolEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GymTrainerGenSpec {
+    pub power: Option<f64>,
+    pub has_lv: bool,
+    pub dex: Option<(i32, i32)>,
+    pub class_pools: Vec<ClassPoolSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoryStepSpec {
+    pub kind: String, // "route" | "heal" | "trainer" | "static" | "gym"
+    pub name: String,
+    pub bg: Option<String>,
+    pub indoor: bool,
+    pub weather: Option<Option<String>>,
+    pub wild: usize,
+    pub trainers: usize,
+    pub tsize: Option<(i32, i32)>,
+    pub item: bool,
+    pub candy: Option<String>,
+    pub quest_find_p: Option<f64>,
+    pub has_lv: bool,
+    pub dex: Option<(i32, i32)>,
+    pub wild_pool: Vec<WildPoolEntry>,
+    pub class_pools: Vec<ClassPoolSpec>,
+    pub has_phenom: bool,
+    pub chapter_boss: bool,
+    pub chance: Option<f64>,
+    pub once: Option<String>,
+    pub trainer: Option<TrainerSpec>,
+    pub static_foe: Option<(i32, i32, bool, Option<f64>)>,
+    pub gym_trainers: Vec<GymTrainerGenSpec>,
+    pub gym: Option<GymSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoryChapterEntry {
+    pub ch: i32,
+    pub reg: String,
+    pub ace: i32,
+    pub first_chapter: i32,
+    pub mythical: Option<(i32, i32)>,
+    pub steps_day: Vec<StoryStepSpec>,
+    pub steps_night: Vec<StoryStepSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct XpGrowthSegment {
+    pub from: i32,
+    pub step: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct XpConfig {
+    pub chapter_time_ratio: f64,
+    pub xp_low_below: i32,
+    pub xp_low_max: f64,
+    pub xp_wins_per_level: f64,
+    pub xp_growth_from: i32,
+    pub xp_scale: f64,
+    pub xp_growth_extra: f64,
+    pub xp_base_ref: f64,
+    pub xp_active_bonus: f64,
+    pub buddy_xp_mult: f64,
+    pub offline_xp_mult: f64,
+    pub rank_xp: f64,
+    pub candy_level_share: f64,
+    pub buddy_kos: Vec<i32>,
+    pub buddy_ramp_level: i32,
+    pub region_xp: HashMap<String, f64>,
+    pub league_trainer_xp: HashMap<String, f64>,
+    pub growth_segments: Vec<XpGrowthSegment>,
+    pub stage_odds: Vec<f64>,
+    pub trainer_level_bonus: [i32; 2],
+    pub trainer_evolved_chance: f64,
+    pub trainer_item_evo_level: i32,
+    pub item_event_chance: f64,
+    pub night_sleep: f64,
+    pub mew_chance: f64,
+    pub level_cap_margin: i32,
+    pub phenom_chance: [f64; 2],
+    pub phenom_item: f64,
+    pub diurnal_ids: HashSet<i32>,
+    pub rarity_tiers: HashMap<i32, usize>,
+}
+
+#[derive(Clone, Debug)]
 pub struct RegionEntry {
     pub key: String,
     pub name: String,
@@ -378,12 +471,16 @@ pub struct GameData {
     pub move_by_key: HashMap<String, u16>,
     pub struggle_idx: u16,
     pub evolutions: HashMap<i32, Vec<EvoEdge>>,
+    pub prevo: HashMap<i32, i32>,
     pub legend_zones: HashMap<i32, LegendZoneEntry>,
     pub mega_chapters: HashMap<String, MegaChapterEntry>,
     pub mega_chapters_by_zone: HashMap<i32, String>,
     pub regions: Vec<RegionEntry>,
     pub region_by_key: HashMap<String, usize>,
     pub league_chapters: HashMap<i32, LeagueChapterEntry>,
+    pub story_chapters: HashMap<i32, StoryChapterEntry>,
+    pub base_exp: HashMap<i32, f64>,
+    pub xp_cfg: XpConfig,
     pub mega_gems: Vec<serde_json::Value>,
     pub team_apart_rules: Vec<(i32, Vec<i32>)>,
     pub fights: Vec<serde_json::Value>,
@@ -822,6 +919,55 @@ impl GameData {
             }
         }
 
+        // Pre-evolution reverse map (from `evolutions`)
+        let mut prevo: HashMap<i32, i32> = HashMap::new();
+        for (&from_id, edges) in &evolutions {
+            for edge in edges {
+                prevo.entry(edge.to).or_insert(from_id);
+            }
+        }
+
+        // Non-league story chapters
+        let mut story_chapters = HashMap::new();
+        if let Some(sc_obj) = root["story_chapters"].as_object() {
+            for (k, v) in sc_obj {
+                if let Ok(ch) = k.parse::<i32>() {
+                    let mythical = if v["mythical"].is_object() {
+                        Some((
+                            v["mythical"]["id"].as_i64().unwrap_or(0) as i32,
+                            v["mythical"]["level"].as_i64().unwrap_or(50) as i32,
+                        ))
+                    } else {
+                        None
+                    };
+                    story_chapters.insert(
+                        ch,
+                        StoryChapterEntry {
+                            ch,
+                            reg: v["reg"].as_str().unwrap_or("kanto").to_string(),
+                            ace: v["ace"].as_i64().unwrap_or(cfg.max_level as i64) as i32,
+                            first_chapter: v["first_chapter"].as_i64().unwrap_or(0) as i32,
+                            mythical,
+                            steps_day: parse_story_steps(&v["steps_day"]),
+                            steps_night: parse_story_steps(&v["steps_night"]),
+                        },
+                    );
+                }
+            }
+        }
+
+        // BASE_EXP table
+        let mut base_exp: HashMap<i32, f64> = HashMap::new();
+        if let Some(be_obj) = root["base_exp"].as_object() {
+            for (k, v) in be_obj {
+                if let (Ok(id), Some(val)) = (k.parse::<i32>(), v.as_f64()) {
+                    base_exp.insert(id, val);
+                }
+            }
+        }
+
+        let xp_cfg = parse_xp_config(&root["xp_config"], c);
+
         let mega_gems = root["mega_gems"].as_array().cloned().unwrap_or_default();
         let team_apart_rules: Vec<(i32, Vec<i32>)> = c["TEAM_APART"]
             .as_array()
@@ -891,12 +1037,16 @@ impl GameData {
             move_by_key,
             struggle_idx,
             evolutions,
+            prevo,
             legend_zones,
             mega_chapters,
             mega_chapters_by_zone,
             regions,
             region_by_key,
             league_chapters,
+            story_chapters,
+            base_exp,
+            xp_cfg,
             mega_gems,
             team_apart_rules,
             fights,
@@ -953,6 +1103,333 @@ impl GameData {
             1.0
         };
         wm * nm
+    }
+
+    /// Exact port of `ra(lv) = Math.floor(0.8 * Math.pow(lv, 2.4) + 10)`.
+    #[inline]
+    pub fn base_xp(&self, lv: i32) -> f64 {
+        (0.8 * (lv as f64).powf(2.4) + 10.0).floor()
+    }
+
+    /// Exact port of `ut(lv)` returning `(g, start)`.
+    pub fn xp_growth_pair(&self, lv: i32) -> (f64, f64) {
+        let segs = &self.xp_cfg.growth_segments;
+        let mut g = 1.0_f64;
+        let mut start = 1.0_f64;
+        for (idx, seg) in segs.iter().enumerate() {
+            let next_from = segs.get(idx + 1).map(|s| s.from).unwrap_or(i32::MAX);
+            let ls = lv.min(next_from);
+            let factor =
+                self.xp_cfg.chapter_time_ratio.powf(1.0 / seg.step) * self.xp_cfg.xp_growth_extra;
+            if ls > seg.from {
+                g *= factor.powf((ls - seg.from) as f64);
+            }
+            if lv >= seg.from && idx > 0 {
+                start = g / factor.powf((lv - seg.from) as f64);
+            }
+        }
+        (g, start)
+    }
+
+    /// Exact port of `Game.levelXp(lv)` (`yt(lv) = ra(lv) * ut(lv).start`).
+    #[inline]
+    pub fn level_xp(&self, lv: i32) -> f64 {
+        self.base_xp(lv) * self.xp_growth_pair(lv).1
+    }
+
+    /// Exact port of `Game.xpForNext(lv, mon)` (`Ha(lv, mon)`).
+    pub fn xp_for_next(&self, lv: i32, rank: u8, xp_region: &str) -> i64 {
+        let (g, _) = self.xp_growth_pair(lv);
+        let reg_mult = self
+            .xp_cfg
+            .region_xp
+            .get(xp_region)
+            .copied()
+            .unwrap_or(1.0);
+        let r = (rank.min(self.cfg.rank_max)) as i32;
+        let val = self.base_xp(lv)
+            * g
+            * self.xp_cfg.xp_scale
+            * reg_mult
+            * self.xp_cfg.rank_xp.powi(r);
+        val.floor() as i64
+    }
+
+    /// Exact port of `An(id)` (family root for buddy KO count).
+    pub fn family_root(&self, mut id: i32) -> i32 {
+        if let Some(p) = self.poke(id) {
+            if p.is_mega {
+                id = p.base_id;
+            }
+        }
+        let mut guard = 0;
+        while let Some(&from) = self.prevo.get(&id) {
+            id = from;
+            guard += 1;
+            if guard > 8 {
+                break;
+            }
+        }
+        id
+    }
+
+    /// Exact port of `vt(mon)` (KOs needed for buddy candy).
+    pub fn buddy_ko_need(&self, id: i32, level: i32) -> i32 {
+        let root = self.family_root(id);
+        let tier = self.xp_cfg.rarity_tiers.get(&root).copied().unwrap_or(0);
+        let base = self
+            .xp_cfg
+            .buddy_kos
+            .get(tier)
+            .copied()
+            .or_else(|| self.xp_cfg.buddy_kos.last().copied())
+            .unwrap_or(20);
+        let ramp = self.xp_cfg.buddy_ramp_level;
+        if ramp > 0 && level < ramp {
+            base.min(5)
+                .max(((base as f64) * (level as f64) / (ramp as f64)).round() as i32)
+        } else {
+            base
+        }
+    }
+}
+
+fn parse_wild_pool_entries(v: &serde_json::Value) -> Vec<WildPoolEntry> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let id = e["id"].as_i64()? as i32;
+                    let min = e["min"].as_i64().unwrap_or(1) as i32;
+                    let max = e["max"].as_i64().unwrap_or(min as i64) as i32;
+                    let w = e["w"].as_f64().unwrap_or(1.0);
+                    if w > 0.0 {
+                        Some(WildPoolEntry { id, min, max, w })
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_class_pools(v: &serde_json::Value) -> Vec<ClassPoolSpec> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|c| ClassPoolSpec {
+                    f: c["f"].as_bool().unwrap_or(false),
+                    duo: c["duo"].as_bool().unwrap_or(false),
+                    pool: parse_wild_pool_entries(&c["pool"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_story_steps(v: &serde_json::Value) -> Vec<StoryStepSpec> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|s| {
+                    let weather = if s.get("weather").is_some() {
+                        Some(s["weather"].as_str().map(|x| x.to_string()))
+                    } else {
+                        None
+                    };
+                    let tsize = s["tsize"].as_array().and_then(|a| {
+                        Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32))
+                    });
+                    let dex = s["dex"].as_array().and_then(|a| {
+                        Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32))
+                    });
+                    let trainer = if s["trainer"].is_object() {
+                        let t = &s["trainer"];
+                        let team = t["team"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|e| {
+                                        let p = e.as_array()?;
+                                        Some((
+                                            p.first()?.as_i64()? as i32,
+                                            p.get(1)?.as_i64()? as i32,
+                                            p.get(2).and_then(|x| x.as_u64()).unwrap_or(0) as u8,
+                                        ))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Some(TrainerSpec {
+                            name: t["name"].as_str().unwrap_or("").to_string(),
+                            team,
+                            power: t["power"].as_f64(),
+                            gym_trainer: t["gym_trainer"].as_bool().unwrap_or(false),
+                            league: t["league"].as_bool().unwrap_or(false),
+                            rank: t["rank"].as_u64().unwrap_or(0) as u8,
+                            stat_mult: t["stat_mult"].as_f64().unwrap_or(1.0),
+                        })
+                    } else {
+                        None
+                    };
+                    let static_foe = if s["static_foe"].is_object() {
+                        let st = &s["static_foe"];
+                        Some((
+                            st["id"].as_i64().unwrap_or(0) as i32,
+                            st["level"].as_i64().unwrap_or(50) as i32,
+                            st["shiny"].as_bool().unwrap_or(false),
+                            st["power"].as_f64(),
+                        ))
+                    } else {
+                        None
+                    };
+                    let gym_trainers = s["gym_trainers"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|gt| GymTrainerGenSpec {
+                                    power: gt["power"].as_f64(),
+                                    has_lv: gt["has_lv"].as_bool().unwrap_or(true),
+                                    dex: gt["dex"].as_array().and_then(|d| {
+                                        Some((
+                                            d.first()?.as_i64()? as i32,
+                                            d.get(1)?.as_i64()? as i32,
+                                        ))
+                                    }),
+                                    class_pools: parse_class_pools(&gt["class_pools"]),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let gym = if s["gym"].is_object() {
+                        parse_gym_spec(&s["gym"])
+                    } else {
+                        None
+                    };
+                    StoryStepSpec {
+                        kind: s["kind"].as_str().unwrap_or("").to_string(),
+                        name: s["name"].as_str().unwrap_or("").to_string(),
+                        bg: s["bg"].as_str().map(|x| x.to_string()),
+                        indoor: s["indoor"].as_bool().unwrap_or(false),
+                        weather,
+                        wild: s["wild"].as_u64().unwrap_or(0) as usize,
+                        trainers: s["trainers"].as_u64().unwrap_or(0) as usize,
+                        tsize,
+                        item: s["item"].as_bool().unwrap_or(false),
+                        candy: s["candy"].as_str().map(|x| x.to_string()),
+                        quest_find_p: s["quest_find_p"].as_f64(),
+                        has_lv: s["has_lv"].as_bool().unwrap_or(true),
+                        dex,
+                        wild_pool: parse_wild_pool_entries(&s["wild_pool"]),
+                        class_pools: parse_class_pools(&s["class_pools"]),
+                        has_phenom: s["has_phenom"].as_bool().unwrap_or(false),
+                        chapter_boss: s["chapter_boss"].as_bool().unwrap_or(false),
+                        chance: s["chance"].as_f64(),
+                        once: s["once"].as_str().map(|x| x.to_string()),
+                        trainer,
+                        static_foe,
+                        gym_trainers,
+                        gym,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_xp_config(x: &serde_json::Value, c: &serde_json::Value) -> XpConfig {
+    let mut region_xp = HashMap::new();
+    if let Some(obj) = x["region_xp"].as_object() {
+        for (k, v) in obj {
+            if let Some(m) = v.as_f64() {
+                region_xp.insert(k.clone(), m);
+            }
+        }
+    }
+    let mut league_trainer_xp = HashMap::new();
+    if let Some(obj) = x["league_trainer_xp"].as_object() {
+        for (k, v) in obj {
+            if let Some(m) = v.as_f64() {
+                league_trainer_xp.insert(k.clone(), m);
+            }
+        }
+    }
+    let growth_segments = x["growth_segments"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|s| XpGrowthSegment {
+                    from: s["from"].as_i64().unwrap_or(10) as i32,
+                    step: s["step"].as_f64().unwrap_or(8.0),
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| vec![XpGrowthSegment { from: 10, step: 8.0 }]);
+    let stage_odds = x["stage_odds"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_f64()).collect())
+        .unwrap_or_else(|| vec![70.0, 25.0, 5.0]);
+    let trainer_level_bonus = [
+        x["trainer_level_bonus"][0].as_i64().unwrap_or(0) as i32,
+        x["trainer_level_bonus"][1].as_i64().unwrap_or(1) as i32,
+    ];
+    let phenom_chance = [
+        x["phenom_chance"][0].as_f64().unwrap_or(0.05),
+        x["phenom_chance"][1].as_f64().unwrap_or(0.1),
+    ];
+    let buddy_kos = x["buddy_kos"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_i64().map(|n| n as i32)).collect())
+        .unwrap_or_else(|| vec![10, 15, 25, 40, 60, 80]);
+    let diurnal_ids = x["diurnal_ids"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_i64().map(|n| n as i32)).collect())
+        .unwrap_or_default();
+    let mut rarity_tiers = HashMap::new();
+    if let Some(obj) = x["rarity_tiers"].as_object() {
+        for (k, v) in obj {
+            if let (Ok(id), Some(ti)) = (k.parse::<i32>(), v.as_u64()) {
+                rarity_tiers.insert(id, ti as usize);
+            }
+        }
+    }
+    XpConfig {
+        chapter_time_ratio: x["chapter_time_ratio"]
+            .as_f64()
+            .unwrap_or_else(|| (400.0_f64 / 10.0).powf(1.0 / 13.0)),
+        xp_low_below: x["xp_low_below"].as_i64().unwrap_or(10) as i32,
+        xp_low_max: x["xp_low_max"].as_f64().unwrap_or(3.0),
+        xp_wins_per_level: x["xp_wins_per_level"].as_f64().unwrap_or(15.0),
+        xp_growth_from: x["xp_growth_from"].as_i64().unwrap_or(10) as i32,
+        xp_scale: x["xp_scale"].as_f64().unwrap_or(3.0),
+        xp_growth_extra: x["xp_growth_extra"].as_f64().unwrap_or(1.0),
+        xp_base_ref: x["xp_base_ref"].as_f64().unwrap_or(60.0),
+        xp_active_bonus: x["xp_active_bonus"].as_f64().unwrap_or(1.1),
+        buddy_xp_mult: x["buddy_xp_mult"].as_f64().unwrap_or(1.3),
+        offline_xp_mult: x["offline_xp_mult"].as_f64().unwrap_or(1.0),
+        rank_xp: x["rank_xp"].as_f64().unwrap_or(1.5),
+        candy_level_share: x["candy_level_share"].as_f64().unwrap_or(0.5),
+        buddy_kos,
+        buddy_ramp_level: x["buddy_ramp_level"].as_i64().unwrap_or(0) as i32,
+        region_xp,
+        league_trainer_xp,
+        growth_segments,
+        stage_odds,
+        trainer_level_bonus,
+        trainer_evolved_chance: x["trainer_evolved_chance"].as_f64().unwrap_or(0.75),
+        trainer_item_evo_level: x["trainer_item_evo_level"]
+            .as_i64()
+            .unwrap_or(c["TRAINER_ITEM_EVO_LEVEL"].as_i64().unwrap_or(40))
+            as i32,
+        item_event_chance: x["item_event_chance"].as_f64().unwrap_or(0.7),
+        night_sleep: x["night_sleep"].as_f64().unwrap_or(0.35),
+        mew_chance: x["mew_chance"].as_f64().unwrap_or(3e-4),
+        level_cap_margin: x["level_cap_margin"].as_i64().unwrap_or(5) as i32,
+        phenom_chance,
+        phenom_item: x["phenom_item"].as_f64().unwrap_or(0.2),
+        diurnal_ids,
+        rarity_tiers,
     }
 }
 

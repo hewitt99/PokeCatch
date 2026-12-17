@@ -211,6 +211,31 @@ pub struct PoolEntry {
     pub heuristic: f64,
 }
 
+/// Exact `(id, shiny)` ban key for recommend pools — never expands to base species.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct ExcludeKey {
+    pub id: i32,
+    #[serde(default)]
+    pub shiny: bool,
+}
+
+/// Merge precise `exclude` keys with legacy `exclude_ids` (each id bans both shiny variants, no base expand).
+pub fn normalize_exclude(exclude: &[ExcludeKey], exclude_ids: &[i32]) -> HashSet<(i32, bool)> {
+    let mut set = HashSet::new();
+    for e in exclude {
+        if e.id > 0 {
+            set.insert((e.id, e.shiny));
+        }
+    }
+    for &id in exclude_ids {
+        if id > 0 {
+            set.insert((id, false));
+            set.insert((id, true));
+        }
+    }
+    set
+}
+
 #[inline]
 pub fn is_elite_rules(fight: &FightSpec) -> bool {
     matches!(fight.kind.as_str(), "league" | "elite" | "legmega")
@@ -857,20 +882,24 @@ pub fn search_from_pool(
 // Mode 1: Full-Dex Recommend (`extension/src/recommend.js`)
 // ───────────────────────────────────────────────────────────────────────────
 
-/// Build full-dex Lv.100 hypothetical pool at a given rank, respecting `exclude_ids`.
+/// Build full-dex Lv.100 hypothetical pool at a given rank, respecting exact `(id, shiny)` bans.
 pub fn build_recommend_pool(
     fight: &FightSpec,
     rank: u8,
+    exclude: &[ExcludeKey],
+    data: &GameData,
+) -> Vec<PoolEntry> {
+    build_recommend_pool_ex(fight, rank, exclude, &[], data)
+}
+
+pub fn build_recommend_pool_ex(
+    fight: &FightSpec,
+    rank: u8,
+    exclude: &[ExcludeKey],
     exclude_ids: &[i32],
     data: &GameData,
 ) -> Vec<PoolEntry> {
-    let mut banned: HashSet<i32> = HashSet::new();
-    for &id in exclude_ids {
-        banned.insert(id);
-        if let Some(p) = data.poke(id) {
-            banned.insert(p.base_id);
-        }
-    }
+    let banned = normalize_exclude(exclude, exclude_ids);
 
     let foes = sample_foes_for_heuristic(fight, data);
     let max_lv = data.cfg.max_level;
@@ -880,37 +909,38 @@ pub fn build_recommend_pool(
         if p.is_art {
             continue;
         }
-        if banned.contains(&p.id) || banned.contains(&p.base_id) {
-            continue;
-        }
         if !can_enter_fight(fight, p.id, data) {
             continue;
         }
         // Normal (or normal Mega) at Lv.100, given rank
-        let mon = MonInput {
-            uid: format!("rec:{}:r{}:n", p.id, rank),
-            id: p.id,
-            level: max_lv,
-            rank,
-            shiny: false,
-            taste: None,
-            ban: Vec::new(),
-        };
-        let h = score_candidate(fight, &mon, &foes, data);
-        pool.push(PoolEntry {
-            mon,
-            source_uid: None,
-            away: false,
-            tag: Some("recommend".to_string()),
-            heuristic: h,
-        });
+        if !banned.contains(&(p.id, false)) {
+            let mon = MonInput {
+                uid: format!("rec:{}:r{}:n", p.id, rank),
+                id: p.id,
+                level: max_lv,
+                xp: 0,
+                rank,
+                shiny: false,
+                taste: None,
+                ban: Vec::new(),
+            };
+            let h = score_candidate(fight, &mon, &foes, data);
+            pool.push(PoolEntry {
+                mon,
+                source_uid: None,
+                away: false,
+                tag: Some("recommend".to_string()),
+                heuristic: h,
+            });
+        }
 
         // Shiny variant (available in full-dex recommend for high ranks / Megas)
-        if p.is_mega || rank >= 3 {
+        if (p.is_mega || rank >= 3) && !banned.contains(&(p.id, true)) {
             let smon = MonInput {
                 uid: format!("rec:{}:r{}:s", p.id, rank),
                 id: p.id,
                 level: max_lv,
+                xp: 0,
                 rank,
                 shiny: true,
                 taste: None,
@@ -961,6 +991,17 @@ pub struct RecommendResult {
 pub fn search_recommend(
     fight: &FightSpec,
     tier: SearchTier,
+    exclude: &[ExcludeKey],
+    rank_override: Option<u8>,
+    data: &GameData,
+) -> Option<RecommendResult> {
+    search_recommend_ex(fight, tier, exclude, &[], rank_override, data)
+}
+
+pub fn search_recommend_ex(
+    fight: &FightSpec,
+    tier: SearchTier,
+    exclude: &[ExcludeKey],
     exclude_ids: &[i32],
     rank_override: Option<u8>,
     data: &GameData,
@@ -976,7 +1017,7 @@ pub fn search_recommend(
     let mut grand_total_runs = 0usize;
 
     for r in ranks {
-        let pool = build_recommend_pool(fight, r, exclude_ids, data);
+        let pool = build_recommend_pool_ex(fight, r, exclude, exclude_ids, data);
         if pool.is_empty() {
             continue;
         }
@@ -1310,7 +1351,11 @@ fn build_target_pool(
 ) -> Vec<PoolEntry> {
     let foes = sample_foes_for_heuristic(fight, data);
     let max_lv = data.cfg.max_level;
-    let eff_rank_cap = spec.rank_cap.min(rank_cap_for(fight, data));
+    let fight_rank_max = rank_cap_for(fight, data);
+    // Lane rank_cap only caps hypothetical catch fill; owned upgrades always go to fight max
+    // (matches extension target.js upgradeMons → UNDERGROUND.RANK_MAX every lane).
+    let hypo_rank = spec.rank_cap.min(fight_rank_max);
+    let owned_up_rank = fight_rank_max;
 
     let mut owned_species: HashSet<i32> = HashSet::new();
     for e in box_mons {
@@ -1335,19 +1380,19 @@ fn build_target_pool(
         owned.heuristic = score_candidate(fight, &owned.mon, &foes, data);
         owned_list.push(owned);
 
-        // Hypothetical rank upgrade of owned mon
-        if eff_rank_cap > e.mon.rank {
+        // Hypothetical rank upgrade of owned mon (every lane → fight max rank)
+        if owned_up_rank > e.mon.rank {
             let mut up = e.clone();
-            up.mon.uid = format!("up:{}:r{}", e.mon.uid, eff_rank_cap);
+            up.mon.uid = format!("up:{}:r{}", e.mon.uid, owned_up_rank);
             up.mon.level = max_lv;
-            up.mon.rank = eff_rank_cap;
+            up.mon.rank = owned_up_rank;
             up.source_uid = Some(e.mon.uid.clone());
-            up.tag = Some(format!("rank:{}", eff_rank_cap));
+            up.tag = Some(format!("rank:{}", owned_up_rank));
             up.heuristic = score_candidate(fight, &up.mon, &foes, data);
             upgrades_list.push(up);
         }
 
-        // Hypothetical Mega upgrade of owned mon
+        // Hypothetical Mega upgrade of owned mon (preserves shiny via clone)
         let base_id = data.poke(e.mon.id).map(|p| p.base_id).unwrap_or(e.mon.id);
         if let Some(megas) = data.mega_by_base.get(&base_id) {
             for &mid in megas {
@@ -1358,7 +1403,7 @@ fn build_target_pool(
                 if !can_enter_fight(fight, mid, data) {
                     continue;
                 }
-                let up_rank = e.mon.rank.max(eff_rank_cap);
+                let up_rank = e.mon.rank.max(owned_up_rank);
                 let mut mup = e.clone();
                 mup.mon.uid = format!("up:{}:mega{}:r{}", e.mon.uid, mid, up_rank);
                 mup.mon.id = mid;
@@ -1396,10 +1441,11 @@ fn build_target_pool(
             continue;
         }
         let mon = MonInput {
-            uid: format!("hypo:{}:r{}:n", p.id, eff_rank_cap),
+            uid: format!("hypo:{}:r{}:n", p.id, hypo_rank),
             id: p.id,
             level: max_lv,
-            rank: eff_rank_cap,
+            xp: 0,
+            rank: hypo_rank,
             shiny: false,
             taste: None,
             ban: Vec::new(),
@@ -1414,10 +1460,11 @@ fn build_target_pool(
         });
         if spec.allow_shiny_mega && p.is_mega {
             let smon = MonInput {
-                uid: format!("hypo:{}:r{}:s", p.id, eff_rank_cap),
+                uid: format!("hypo:{}:r{}:s", p.id, hypo_rank),
                 id: p.id,
                 level: max_lv,
-                rank: eff_rank_cap,
+                xp: 0,
+                rank: hypo_rank,
                 shiny: true,
                 taste: None,
                 ban: Vec::new(),
@@ -1488,7 +1535,7 @@ pub fn search_target(
             label: "高阶目标",
             rank_cap: 3.min(rcap),
             max_stone_tier: 3,
-            allow_new_legends: true,
+            allow_new_legends: false,
             allow_shiny_mega: false,
             pool_cap: 400,
             upgrade_reserve: 120,

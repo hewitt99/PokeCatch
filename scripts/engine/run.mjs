@@ -8,11 +8,12 @@ const help = `用法：npm run engine -- [选项]
   --inspect --box box.txt      查看导入诊断和个体行号
   --fight zone:150             指定场次；默认读取当前目录的 box.txt（recommend 可免 box）
   --team 12,156,179            按行号、box行号或唯一的 #编号 指定顺序
-  --mode manual|search|target|recommend  有队伍默认手选，否则盒内推导
+  --mode manual|search|target|recommend|xp  有队伍默认手选，否则盒内推导；xp 跑练级经验试跑
+  --seeds 16                   xp 模式局数或种子列表（默认 16，即 200..215）
   --backend wasm|chromium      执行后端：默认 wasm（Rust WASM 多线程），可切 chromium 对照
   --tier parity|fast|deep      推演档位（wasm）：parity=60局 / fast=200局 / deep=1000局+深度搜索
   --level real|max             原等级或满级（默认）；目标与推荐仅支持满级
-  --exclude 49316,72081        推荐模式禁用物种 id（含同基础种 Mega）
+  --exclude 49316,72081        推荐模式禁用物种 id（该 id 的非异色+异色；不连带基种）
   --snapshot 文件.json         本地场次快照或手选条件
   --when ISO时间               固定模拟时间（建议注明时区）
   --version app.<hash>.js      选择 dist 中的本地客户端
@@ -36,7 +37,7 @@ function print(label, row) {
 async function main() {
   const { values: v } = parseArgs({ options: {
     ...Object.fromEntries(['help','list','inspect','json'].map(key => [key, { type: 'boolean' }])),
-    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier']
+    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds']
       .map(key => [key, { type: 'string' }])),
   } });
   if (v.help || !(v.fight || v.list || v.inspect)) return console.log(help);
@@ -58,7 +59,7 @@ async function main() {
   if (!v.list) {
     if (v.box) {
       text = await readFile(v.box, 'utf8');
-    } else if (mode === 'recommend' && backend === 'wasm') {
+    } else if ((mode === 'recommend' && backend === 'wasm') || mode === 'xp') {
       text = undefined;
     } else {
       text = await readFile('box.txt', 'utf8');
@@ -67,7 +68,8 @@ async function main() {
 
   const result = await request(action, {
     version: v.version, fight: v.fight, mode, when: v.when, extra: v.extra, tier: v.tier,
-    team: v.team?.split(','), level: mode === 'recommend' ? 'max' : level,
+    seeds: v.seeds,
+    team: v.team?.split(','), level: mode === 'recommend' ? 'max' : (mode === 'xp' ? (level || 'real') : level),
     exclude: v.exclude,
     text,
     snapshot: v.snapshot && JSON.parse(await readFile(v.snapshot, 'utf8')),
@@ -111,6 +113,15 @@ async function main() {
     );
     if (result.excludeIds?.length) {
       console.log(`已禁用物种：${result.excludeIds.join(', ')}`);
+    }
+  }
+  if (result.xp) {
+    const x = result.xp;
+    console.log(
+      `练级 XP（${x.n} 局）：平均 ${Math.round(x.avg_xp)} XP · 平均 ${x.avg_steps.toFixed(1)} 步 · 胜率 ${(x.win_rate * 100).toFixed(1)}% · XP/步 ${x.xp_eff.toFixed(2)}`,
+    );
+    if (x.team?.length) {
+      console.log(x.team.map((m) => `${m.name || '#' + m.id}(Lv.${m.level}${m.rank ? ` ${m.rank}阶` : ''})`).join(' → '));
     }
   }
   print('额外复核', result.extra);

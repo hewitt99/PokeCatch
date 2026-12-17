@@ -1,7 +1,9 @@
 //! Exact port of Poke'Catch `Adventure.step` battle engine + Phase 1 & Phase 2 fight staging.
 
-use crate::data::{GameData, LegendZoneEntry, StatusKind};
-use crate::rng::AwayDice;
+use crate::data::{
+    ClassPoolSpec, GameData, LegendZoneEntry, StatusKind, StoryChapterEntry, WildPoolEntry,
+};
+use crate::rng::{fixed_roll, AwayDice};
 use crate::stats::{
     calc_damage, can_get_status, choose_move, cur_hp, eff_level, hit_powers, learn_of, max_hp,
     min_power, move_acc, move_power, pick_status_move, rank_aura, riposte_move, stats_of,
@@ -65,6 +67,23 @@ pub struct FightSpec {
     /// Optional trainer key (`"${since}:${id}"`, defaults to `":"`)
     #[serde(default)]
     pub trainer_key: Option<String>,
+    /// Story grind flags & XP tracking parameters (for `xp_trials` and real-level training)
+    #[serde(default)]
+    pub route_grind: bool,
+    #[serde(default)]
+    pub track_xp: bool,
+    #[serde(default)]
+    pub xp_region: Option<String>,
+    #[serde(default)]
+    pub xp_level_cap: Option<i32>,
+    #[serde(default)]
+    pub xp_buff_mult: Option<f64>,
+    #[serde(default)]
+    pub buddy_uid: Option<String>,
+    #[serde(default)]
+    pub buddy_ko: i32,
+    #[serde(default)]
+    pub wild_count: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -72,6 +91,8 @@ pub struct MonInput {
     pub uid: String,
     pub id: i32,
     pub level: i32,
+    #[serde(default)]
+    pub xp: i64,
     #[serde(default)]
     pub rank: u8,
     #[serde(default)]
@@ -89,7 +110,7 @@ impl MonInput {
             .iter()
             .filter_map(|k| data.move_by_key.get(k).copied())
             .collect();
-        Mon::new_ally(
+        let mut m = Mon::new_ally(
             self.uid.clone(),
             self.id,
             self.level,
@@ -97,7 +118,9 @@ impl MonInput {
             self.shiny,
             self.taste.clone(),
             ban,
-        )
+        );
+        m.xp = self.xp.max(0);
+        m
     }
 }
 
@@ -107,6 +130,8 @@ pub struct TrialResult {
     pub win: bool,
     pub prog: f64,
     pub steps: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xp: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -137,6 +162,30 @@ enum NodeKind {
         lv_min: i32,
         lv_max: i32,
     },
+    StoryWild {
+        ch: i32,
+        dex_max: i32,
+        node_dex: Option<(i32, i32)>,
+        wild_pool: Vec<WildPoolEntry>,
+        mythical: Option<(i32, i32)>,
+        indoor: bool,
+        level_cap: i32,
+    },
+    StoryTrainerGen {
+        ch: i32,
+        first_chapter: i32,
+        ace: i32,
+        dex_max: i32,
+        node_dex: Option<(i32, i32)>,
+        class_pools: Vec<ClassPoolSpec>,
+        size_fixed: Option<usize>,
+        gym_trainer: bool,
+        league: bool,
+        has_lv: bool,
+        power: f64,
+        rank: u8,
+        stat_mult: f64,
+    },
     StaticBoss {
         foe_id: i32,
         level: i32,
@@ -162,6 +211,7 @@ enum NodeKind {
         power: f64,
         rank: u8,
         stat_mult: f64,
+        league: bool,
     },
 }
 
@@ -169,6 +219,19 @@ enum NodeKind {
 struct QueueEntry {
     ally: bool,
     uid: String,
+}
+
+struct XpTracker {
+    enabled: bool,
+    fight_reg: String,
+    xp_region: String,
+    level_cap: i32,
+    xp_buff_mult: f64,
+    buddy_uid: Option<String>,
+    buddy_ko: i32,
+    wild_count: i64,
+    trainer_key: String,
+    initial: Vec<(i32, i64)>,
 }
 
 struct ActiveBattle {
@@ -185,10 +248,13 @@ struct ActiveBattle {
     elite: u8,
     is_boss: bool,
     is_raid: bool,
+    is_league: bool,
     chapter_boss: bool,
     power: f64,
     hp_power: f64,
     gym_power: f64,
+    /// Tracks which enemies have already granted KO XP in this battle
+    xp_awarded: Vec<bool>,
     /// Status resistance counter per target uid (`battle.sr[uid]`)
     sr: HashMap<String, i32>,
     /// Matchup cache (`ro.m`) per battle
@@ -1206,6 +1272,258 @@ fn evolve_wild(mut id: i32, level: i32, allow_item: bool, dex_max: i32, data: &G
     }
 }
 
+/// Round a non-negative `f64` identically to JS `Math.round(x)` (halfway toward +inf).
+#[inline]
+fn js_round(x: f64) -> i64 {
+    (x + 0.5).floor() as i64
+}
+
+/// Exact port of `Game.gainXp(mon, amount)` (`xn`).
+fn gain_xp(m: &mut Mon, amount: f64, xp: &XpTracker, ctx: &StatContext, data: &GameData) {
+    if m.level >= xp.level_cap {
+        return;
+    }
+    let prev_hp = cur_hp(m, ctx, data);
+    let prev_max = max_hp(m, ctx, data);
+    m.xp += js_round(amount.max(0.0));
+    let mut levels = 0;
+    while m.level < xp.level_cap {
+        let need = data.xp_for_next(m.level, m.rank, &xp.xp_region);
+        if need <= 0 || m.xp < need {
+            break;
+        }
+        m.xp -= need;
+        m.level += 1;
+        levels += 1;
+    }
+    if m.level >= xp.level_cap {
+        m.xp = 0;
+    }
+    if levels > 0 && m.hp.is_some() {
+        let new_max = max_hp(m, ctx, data);
+        m.hp = Some(if prev_hp > 0 {
+            prev_hp + (new_max - prev_max)
+        } else {
+            0
+        });
+    }
+}
+
+/// Award KO XP for any enemy in `b.enemies` that dropped to 0 HP and has not yet granted XP.
+fn award_ko_xp(
+    b: &mut ActiveBattle,
+    team: &mut [Mon],
+    xp: &mut XpTracker,
+    ctx: &StatContext,
+    data: &GameData,
+) {
+    if !xp.enabled || b.elite > 0 || b.is_raid {
+        return;
+    }
+    let nt = b.kind == BattleKind::Trainer || b.kind == BattleKind::Gym;
+    for ei in 0..b.enemies.len() {
+        if ei >= b.xp_awarded.len() || b.xp_awarded[ei] {
+            continue;
+        }
+        if b.enemies[ei].hp.unwrap_or(1) > 0 {
+            continue;
+        }
+        b.xp_awarded[ei] = true;
+        let foe_id = b.enemies[ei].id;
+        let foe_lv = b.enemies[ei].level;
+        let low_mult = if foe_lv < data.xp_cfg.xp_low_below {
+            let denom = (data.xp_cfg.xp_low_below - 2).max(1) as f64;
+            let frac = ((data.xp_cfg.xp_low_below - foe_lv) as f64 / denom).min(1.0);
+            1.0 + (data.xp_cfg.xp_low_max - 1.0) * frac
+        } else {
+            1.0
+        };
+        let base_exp = data
+            .base_exp
+            .get(&foe_id)
+            .copied()
+            .unwrap_or(data.xp_cfg.xp_base_ref);
+        let league_mult = if b.is_league {
+            data.xp_cfg
+                .league_trainer_xp
+                .get(&xp.fight_reg)
+                .copied()
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let ht = low_mult
+            * data.level_xp(foe_lv)
+            / data.xp_cfg.xp_wins_per_level
+            * (base_exp / data.xp_cfg.xp_base_ref).sqrt()
+            * if nt { 1.5 } else { 1.0 }
+            * league_mult;
+
+        for m in team.iter_mut() {
+            if !m.mine {
+                continue;
+            }
+            let active = b.allies.iter().any(|u| u == &m.uid);
+            let is_buddy = xp.buddy_uid.as_deref() == Some(m.uid.as_str());
+            let qn = ht
+                * if active { data.xp_cfg.xp_active_bonus } else { 1.0 }
+                * if is_buddy { data.xp_cfg.buddy_xp_mult } else { 1.0 }
+                * xp.xp_buff_mult;
+            gain_xp(m, qn, xp, ctx, data);
+        }
+
+        // Exact port of `buddyKo()` (`Qt()`) when buddy is in the team
+        if let Some(ref buid) = xp.buddy_uid.clone() {
+            if let Some(bm) = team.iter_mut().find(|m| m.mine && &m.uid == buid) {
+                xp.buddy_ko += 1;
+                let need = data.buddy_ko_need(bm.id, bm.level);
+                if xp.buddy_ko >= need {
+                    xp.buddy_ko = 0;
+                    if bm.level < xp.level_cap {
+                        let candy_xp =
+                            js_round(data.level_xp(bm.level) * data.xp_cfg.candy_level_share) as f64;
+                        gain_xp(bm, candy_xp, xp, ctx, data);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Exact port of `train.js:xpBetween` across all initial player team mons.
+fn post_victory_rng(b: &ActiveBattle, rng: &mut AwayDice) {
+    if b.kind == BattleKind::Trainer && b.elite == 0 && !b.is_boss && !b.is_raid {
+        let _ = rng.next_f64(); // `hn()` casino coin drop check (`la() < COINS.trainerChance`)
+    } else if b.kind == BattleKind::Wild && b.zone_id.is_none() && !b.is_boss && !b.is_raid {
+        // `sim.js:trialInSandbox` sets `b.rate = 0` (not `nocatch`) on story wilds,
+        // so `tn(x)` runs with `xt = 0` and `Ht = la` (non-shiny), consuming 1 RNG roll.
+        let _ = rng.next_f64();
+    }
+}
+
+fn total_xp_gained(team: &[Mon], xp: &XpTracker, data: &GameData) -> Option<i64> {
+    if !xp.enabled {
+        return None;
+    }
+    let mut total = 0i64;
+    for (idx, &(lv0, xp0)) in xp.initial.iter().enumerate() {
+        if let Some(m) = team.get(idx) {
+            if m.level > lv0 || (m.level == lv0 && m.xp > xp0) {
+                let mut sum = m.xp - xp0;
+                for l in lv0..m.level {
+                    sum += data.xp_for_next(l, m.rank, &xp.xp_region).max(0);
+                }
+                total += sum.max(0);
+            }
+        }
+    }
+    Some(total)
+}
+
+/// Build evolution chain `B(id, lv, dex_max, item_ok)` up to 3 stages.
+fn evo_chain(mut id: i32, lv: i32, dex_max: i32, item_ok: bool, data: &GameData) -> Vec<i32> {
+    let mut out = vec![id];
+    while out.len() < 3 {
+        let next = data.evolutions.get(&id).and_then(|edges| {
+            edges.iter().find(|e| {
+                let base_to = data.poke(e.to).map(|p| p.base_id).unwrap_or(e.to);
+                let ok_dex = base_to <= dex_max;
+                let ok_lv = match e.level {
+                    Some(req) => req <= lv,
+                    None => item_ok && lv >= data.xp_cfg.trainer_item_evo_level,
+                };
+                ok_dex && ok_lv
+            })
+        });
+        match next {
+            Some(edge) => {
+                id = edge.to;
+                out.push(id);
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// Exact port of `fe(chain, asc)` using `STAGE_ODDS`.
+fn roll_evo_stage(chain: &[i32], asc: bool, data: &GameData, rng: &mut AwayDice) -> i32 {
+    if chain.is_empty() {
+        return 1;
+    }
+    let len = chain.len().min(data.xp_cfg.stage_odds.len());
+    let mut weights: Vec<f64> = data.xp_cfg.stage_odds[..len].to_vec();
+    if !asc {
+        weights.reverse();
+    }
+    let sum: f64 = weights.iter().sum();
+    let mut roll = rng.next_f64();
+    for (i, &w) in weights.iter().enumerate() {
+        roll -= w / sum.max(1e-9);
+        if roll < 0.0 {
+            return chain[i];
+        }
+    }
+    *chain.last().unwrap()
+}
+
+/// Exact port of `pe(id, node)` (walk prevo while outside `node.dex`).
+fn clamp_node_dex(mut id: i32, node_dex: Option<(i32, i32)>, data: &GameData) -> i32 {
+    let Some((lo, hi)) = node_dex else {
+        return id;
+    };
+    let mut guard = 0;
+    while id < lo || id > hi {
+        match data.prevo.get(&id) {
+            Some(&prev) => {
+                id = prev;
+                guard += 1;
+                if guard > 8 {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    id
+}
+
+/// Exact port of `ve(pool, next_f64)`.
+fn pick_from_pool<F: FnMut() -> f64>(pool: &[WildPoolEntry], mut next: F) -> (i32, i32) {
+    let total_w: f64 = pool.iter().map(|e| e.w).sum();
+    let mut roll = next() * total_w;
+    let mut picked = &pool[0];
+    for e in pool {
+        roll -= e.w;
+        if roll <= 0.0 {
+            picked = e;
+            break;
+        }
+    }
+    let lv = picked.min + (next() * ((picked.max - picked.min + 1) as f64)).floor() as i32;
+    (picked.id, lv)
+}
+
+/// Exact port of `STORY.trainerName(cls)` RNG consumption.
+fn consume_trainer_name_rng(is_f: bool, is_duo: bool, data: &GameData, rng: &mut AwayDice) {
+    let n = if is_f {
+        data.trainer_names_f_len.max(1)
+    } else {
+        data.trainer_names_len.max(1)
+    };
+    if !is_duo {
+        let _ = rng.pick_idx(n);
+    } else {
+        let a = rng.pick_idx(n);
+        let mut b = rng.pick_idx(n);
+        let mut guard = 0;
+        while b == a && n > 1 && guard < 16 {
+            b = rng.pick_idx(n);
+            guard += 1;
+        }
+    }
+}
+
 /// Build the battle state for a node (`Adventure.Wa` + `ma` + `jn`).
 fn start_node_battle(
     node: &StagedNode,
@@ -1214,6 +1532,7 @@ fn start_node_battle(
     ctx: &StatContext,
     data: &GameData,
     rng: &mut AwayDice,
+    xp: &mut XpTracker,
 ) -> Option<ActiveBattle> {
     match &node.kind {
         NodeKind::Heal => {
@@ -1277,10 +1596,199 @@ fn start_node_battle(
                 elite: 0,
                 is_boss: false,
                 is_raid: false,
+                is_league: false,
                 chapter_boss: false,
                 power: 1.0,
                 hp_power: 1.0,
                 gym_power: 1.0,
+                xp_awarded: vec![false],
+                sr: HashMap::new(),
+                rt_cache: HashMap::new(),
+                weather: node.weather.clone(),
+                is_night: node.is_night,
+            };
+            init_battle(&mut b, team, ctx, data, rng);
+            Some(b)
+        }
+        NodeKind::StoryWild {
+            ch: _,
+            dex_max,
+            node_dex,
+            wild_pool,
+            mythical,
+            indoor,
+            level_cap,
+        } => {
+            if wild_pool.is_empty() {
+                return None;
+            }
+            // Exact port of `Adventure.step` `x.type === "wild"` for normal story routes
+            let dt = xp.wild_count;
+            xp.wild_count += 1;
+            let dt_str = dt.to_string();
+            let mut sp_i = 0u32;
+            let mut next_ht = || {
+                let v = fixed_roll(&xp.trainer_key, "wildsp", &dt_str, sp_i, data.fo);
+                sp_i += 1;
+                v
+            };
+            let (mut id, mut lv, is_myth) = if let Some((mid, mlv)) = *mythical {
+                if next_ht() < data.xp_cfg.mew_chance {
+                    (mid, mlv, true)
+                } else {
+                    let (pid, plv) = pick_from_pool(wild_pool, &mut next_ht);
+                    (pid, plv, false)
+                }
+            } else {
+                let (pid, plv) = pick_from_pool(wild_pool, &mut next_ht);
+                (pid, plv, false)
+            };
+            // `K(id, lv, ch)`
+            let chain = evo_chain(id, lv, *dex_max, false, data);
+            id = roll_evo_stage(&chain, true, data, rng);
+            id = clamp_node_dex(id, *node_dex, data);
+            if !is_myth && *level_cap > 0 {
+                lv = lv.min(*level_cap);
+            }
+            // `Fs(id, lv, shiny)` consumes 1 RNG call for uid (`Te()`)
+            let _ = rng.next_f64();
+            let mut enemy = Mon::new_foe(format!("sw{}", rng.calls), id, lv, false);
+            enemy.hp = Some(max_hp(&enemy, ctx, data));
+            if node.is_night
+                && !*indoor
+                && data.xp_cfg.diurnal_ids.contains(&id)
+                && rng.next_f64() < data.xp_cfg.night_sleep
+            {
+                enemy.status = StatusKind::Sleep;
+                enemy.sleep = 2;
+            }
+            let mut b = ActiveBattle {
+                kind: BattleKind::Wild,
+                enemies: vec![enemy],
+                slots: 1,
+                foe_slots: 1,
+                allies: Vec::new(),
+                foes: Vec::new(),
+                queue: Vec::new(),
+                turn: 0,
+                calm: 0,
+                zone_id: None,
+                elite: 0,
+                is_boss: false,
+                is_raid: false,
+                is_league: false,
+                chapter_boss: false,
+                power: 1.0,
+                hp_power: 1.0,
+                gym_power: 1.0,
+                xp_awarded: vec![false],
+                sr: HashMap::new(),
+                rt_cache: HashMap::new(),
+                weather: node.weather.clone(),
+                is_night: node.is_night,
+            };
+            init_battle(&mut b, team, ctx, data, rng);
+            Some(b)
+        }
+        NodeKind::StoryTrainerGen {
+            ch,
+            first_chapter,
+            ace,
+            dex_max,
+            node_dex,
+            class_pools,
+            size_fixed,
+            gym_trainer,
+            league,
+            has_lv,
+            power,
+            rank,
+            stat_mult,
+        } => {
+            if class_pools.is_empty() {
+                return None;
+            }
+            let cp = &class_pools[rng.pick_idx(class_pools.len())];
+            if cp.pool.is_empty() {
+                return None;
+            }
+            let dt = match size_fixed {
+                Some(sz) => *sz,
+                None if *gym_trainer => 1,
+                None => {
+                    let hi = ((ch - first_chapter).max(0) / 2 + 1).min(2);
+                    (1 + rng.rand_int(0, hi)) as usize
+                }
+            };
+            let ht_cap = (ace + data.xp_cfg.level_cap_margin).min(data.cfg.max_level);
+            let mut enemies = Vec::with_capacity(dt);
+            for idx in 0..dt {
+                let (base_id, base_lv) = pick_from_pool(&cp.pool, || rng.next_f64());
+                let bonus = if *gym_trainer || *league {
+                    0
+                } else {
+                    rng.rand_int(
+                        data.xp_cfg.trainer_level_bonus[0],
+                        data.xp_cfg.trainer_level_bonus[1],
+                    )
+                };
+                let pt_lv = (base_lv + bonus).min(ht_cap).min(data.cfg.max_level);
+                let mut sp_id = if *has_lv {
+                    if pt_lv >= data.xp_cfg.trainer_item_evo_level {
+                        let chain = evo_chain(base_id, pt_lv, *dex_max, true, data);
+                        roll_evo_stage(&chain, false, data, rng)
+                    } else if rng.next_f64() < data.xp_cfg.trainer_evolved_chance {
+                        evolve_wild(base_id, pt_lv, true, *dex_max, data)
+                    } else {
+                        base_id
+                    }
+                } else {
+                    base_id
+                };
+                sp_id = clamp_node_dex(sp_id, *node_dex, data);
+                let _ = rng.next_f64(); // `Fs()` uid `Te()`
+                let mut e = Mon::new_foe(format!("st{}", idx), sp_id, pt_lv, false);
+                if *rank > 0 {
+                    e.rank = *rank;
+                }
+                if *stat_mult > 1.0 {
+                    e.stat_mult = *stat_mult;
+                }
+                e.hp = Some(max_hp(&e, ctx, data));
+                enemies.push(e);
+            }
+            consume_trainer_name_rng(cp.f, cp.duo, data, rng);
+            let slots = if enemies.len() >= 3
+                && data.cfg.triple_regions.iter().any(|r| r == reg)
+                && rng.next_f64() < data.cfg.triple_chance
+            {
+                3
+            } else if enemies.len() >= 2 && rng.next_f64() < data.cfg.double_chance {
+                2
+            } else {
+                1
+            };
+            let xp_awarded = vec![false; enemies.len()];
+            let mut b = ActiveBattle {
+                kind: BattleKind::Trainer,
+                enemies,
+                slots,
+                foe_slots: slots.min(3),
+                allies: Vec::new(),
+                foes: Vec::new(),
+                queue: Vec::new(),
+                turn: 0,
+                calm: 0,
+                zone_id: None,
+                elite: 0,
+                is_boss: false,
+                is_raid: false,
+                is_league: *league,
+                chapter_boss: false,
+                power: *power,
+                hp_power: *power,
+                gym_power: 1.0,
+                xp_awarded,
                 sr: HashMap::new(),
                 rt_cache: HashMap::new(),
                 weather: node.weather.clone(),
@@ -1345,10 +1853,12 @@ fn start_node_battle(
                 elite: *elite,
                 is_boss: *is_boss,
                 is_raid: *is_raid,
+                is_league: false,
                 chapter_boss: true,
                 power: eff_power,
                 hp_power: eff_hp_power,
                 gym_power: 1.0,
+                xp_awarded: vec![false],
                 sr: HashMap::new(),
                 rt_cache: HashMap::new(),
                 weather: node.weather.clone(),
@@ -1376,6 +1886,7 @@ fn start_node_battle(
                 enemies.push(e);
             }
             let slots = if *double && enemies.len() >= 2 { 2 } else { 1 };
+            let xp_awarded = vec![false; enemies.len()];
             let mut b = ActiveBattle {
                 kind: BattleKind::Gym,
                 enemies,
@@ -1390,10 +1901,12 @@ fn start_node_battle(
                 elite: *elite,
                 is_boss: false,
                 is_raid: false,
+                is_league: false,
                 chapter_boss: true,
                 power: 1.0,
                 hp_power: 1.0,
                 gym_power: *power,
+                xp_awarded,
                 sr: HashMap::new(),
                 rt_cache: HashMap::new(),
                 weather: node.weather.clone(),
@@ -1407,6 +1920,7 @@ fn start_node_battle(
             power,
             rank,
             stat_mult,
+            league,
         } => {
             let mut enemies = Vec::with_capacity(foe_team.len());
             for (idx, &(fid, flv, r)) in foe_team.iter().enumerate() {
@@ -1434,6 +1948,7 @@ fn start_node_battle(
             } else {
                 1
             };
+            let xp_awarded = vec![false; enemies.len()];
             let mut b = ActiveBattle {
                 kind: BattleKind::Trainer,
                 enemies,
@@ -1448,10 +1963,12 @@ fn start_node_battle(
                 elite: 0,
                 is_boss: false,
                 is_raid: false,
+                is_league: *league,
                 chapter_boss: false,
                 power: *power,
                 hp_power: *power,
                 gym_power: 1.0,
+                xp_awarded,
                 sr: HashMap::new(),
                 rt_cache: HashMap::new(),
                 weather: node.weather.clone(),
@@ -1501,10 +2018,264 @@ fn init_battle(
     build_queue(b, team, ctx, data, rng);
 }
 
+/// Build nodes for a non-league story chapter matching `Adventure.buildChapter(ch)` + `sim.js:stage()`.
+fn stage_non_league_chapter(
+    sc: &StoryChapterEntry,
+    fight: &FightSpec,
+    data: &GameData,
+    rng: &mut AwayDice,
+) -> Vec<StagedNode> {
+    let steps = if fight.is_night {
+        &sc.steps_night
+    } else {
+        &sc.steps_day
+    };
+    let reg_dex_max = data
+        .region_by_key
+        .get(&sc.reg)
+        .and_then(|&ri| data.regions[ri].dex.map(|d| d.1))
+        .unwrap_or(151);
+    let level_cap = fight.xp_level_cap.unwrap_or(data.cfg.max_level);
+
+    // Track nodes paired with (is_gym, is_chapter_boss, is_trainer_or_static)
+    let mut out: Vec<(StagedNode, bool, bool, bool)> = Vec::new();
+
+    for s in steps {
+        let weather = match &s.weather {
+            Some(Some(w)) => Some(w.clone()),
+            Some(None) => None,
+            None => None,
+        };
+        match s.kind.as_str() {
+            "route" => {
+                // Build local route node list identically to `Adventure.buildChapter` (`dn`)
+                // Item placeholders are tracked as `None` so splice indices match JS 1:1.
+                let mut dn: Vec<Option<(StagedNode, bool, bool, bool)>> = Vec::new();
+                for _ in 0..s.wild {
+                    dn.push(Some((
+                        StagedNode {
+                            kind: NodeKind::StoryWild {
+                                ch: sc.ch,
+                                dex_max: reg_dex_max,
+                                node_dex: s.dex,
+                                wild_pool: s.wild_pool.clone(),
+                                mythical: sc.mythical,
+                                indoor: s.indoor,
+                                level_cap,
+                            },
+                            weather: weather.clone(),
+                            is_night: fight.is_night,
+                        },
+                        false,
+                        false,
+                        false,
+                    )));
+                }
+                for _ in 0..s.trainers {
+                    let lo = dn.len().min(1) as i32;
+                    let hi = dn.len() as i32;
+                    let pos = rng.rand_int(lo, hi) as usize;
+                    let sz = s.tsize.map(|(a, b)| rng.rand_int(a, b).max(1) as usize);
+                    let node = StagedNode {
+                        kind: NodeKind::StoryTrainerGen {
+                            ch: sc.ch,
+                            first_chapter: sc.first_chapter,
+                            ace: sc.ace,
+                            dex_max: reg_dex_max,
+                            node_dex: s.dex,
+                            class_pools: s.class_pools.clone(),
+                            size_fixed: sz,
+                            gym_trainer: false,
+                            league: false,
+                            has_lv: s.has_lv,
+                            power: 1.0,
+                            rank: 0,
+                            stat_mult: 1.0,
+                        },
+                        weather: weather.clone(),
+                        is_night: fight.is_night,
+                    };
+                    dn.insert(pos.min(dn.len()), Some((node, false, false, true)));
+                }
+                if s.item && rng.next_f64() < data.xp_cfg.item_event_chance {
+                    let pos = rng.rand_int(0, dn.len() as i32) as usize;
+                    dn.insert(pos.min(dn.len()), None);
+                }
+                if s.candy.is_some() {
+                    let pos = rng.rand_int(0, dn.len() as i32) as usize;
+                    dn.insert(pos.min(dn.len()), None);
+                }
+                if let Some(p) = s.quest_find_p {
+                    if rng.next_f64() < p {
+                        let pos = rng.rand_int(0, dn.len() as i32) as usize;
+                        dn.insert(pos.min(dn.len()), None);
+                    }
+                }
+                if s.has_phenom {
+                    let wild_idxs: Vec<usize> = dn
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, slot)| match slot {
+                            Some((n, _, _, _)) if matches!(n.kind, NodeKind::StoryWild { .. }) => {
+                                Some(idx)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if !wild_idxs.is_empty() {
+                        let c0 = data.xp_cfg.phenom_chance[0];
+                        let c1 = data.xp_cfg.phenom_chance[1];
+                        let r1 = rng.next_f64();
+                        let r2 = rng.next_f64();
+                        if r1 < c0 + r2 * (c1 - c0) {
+                            let picked = wild_idxs[rng.pick_idx(wild_idxs.len())];
+                            if rng.next_f64() < data.xp_cfg.phenom_item {
+                                dn[picked] = None;
+                            }
+                        }
+                    }
+                }
+                for slot in dn.into_iter().flatten() {
+                    out.push(slot);
+                }
+            }
+            "heal" => {
+                out.push((
+                    StagedNode {
+                        kind: NodeKind::Heal,
+                        weather: None,
+                        is_night: fight.is_night,
+                    },
+                    false,
+                    false,
+                    false,
+                ));
+            }
+            "trainer" => {
+                if let Some(ref tr) = s.trainer {
+                    let pw = tr.power.unwrap_or(if tr.gym_trainer {
+                        data.cfg.gym_trainer_damage
+                    } else {
+                        1.0
+                    });
+                    out.push((
+                        StagedNode {
+                            kind: NodeKind::TrainerBattle {
+                                team: tr.team.clone(),
+                                power: pw,
+                                rank: tr.rank,
+                                stat_mult: tr.stat_mult,
+                                league: tr.league,
+                            },
+                            weather,
+                            is_night: fight.is_night,
+                        },
+                        false,
+                        s.chapter_boss,
+                        true,
+                    ));
+                }
+            }
+            "static" => {
+                if let Some(ch_p) = s.chance {
+                    if rng.next_f64() >= ch_p {
+                        continue;
+                    }
+                }
+                if let Some((fid, flv, fsh, fpw)) = s.static_foe {
+                    out.push((
+                        StagedNode {
+                            kind: NodeKind::StaticBoss {
+                                foe_id: fid,
+                                level: flv,
+                                shiny: fsh,
+                                zone_id: None,
+                                elite: 0,
+                                chroma: 0,
+                                power: fpw.unwrap_or(1.0),
+                                hp_power: fpw.unwrap_or(1.0),
+                                is_boss: false,
+                                is_raid: false,
+                                mega_raid_key: None,
+                            },
+                            weather,
+                            is_night: fight.is_night,
+                        },
+                        false,
+                        s.chapter_boss,
+                        true,
+                    ));
+                }
+            }
+            "gym" => {
+                for gt in &s.gym_trainers {
+                    out.push((
+                        StagedNode {
+                            kind: NodeKind::StoryTrainerGen {
+                                ch: sc.ch,
+                                first_chapter: sc.first_chapter,
+                                ace: sc.ace,
+                                dex_max: reg_dex_max,
+                                node_dex: gt.dex,
+                                class_pools: gt.class_pools.clone(),
+                                size_fixed: Some(1),
+                                gym_trainer: true,
+                                league: false,
+                                has_lv: gt.has_lv,
+                                power: gt.power.unwrap_or(data.cfg.gym_trainer_damage),
+                                rank: 0,
+                                stat_mult: 1.0,
+                            },
+                            weather: weather.clone(),
+                            is_night: fight.is_night,
+                        },
+                        false,
+                        false,
+                        true,
+                    ));
+                }
+                if let Some(ref g) = s.gym {
+                    out.push((
+                        StagedNode {
+                            kind: NodeKind::GymBattle {
+                                leader: g.leader.clone(),
+                                double: g.double,
+                                power: g.power,
+                                elite: 0,
+                                team: g.team.clone(),
+                            },
+                            weather,
+                            is_night: fight.is_night,
+                        },
+                        true,
+                        false,
+                        false,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if sc.ch == fight.ch && !fight.route_grind {
+        let cut = out
+            .iter()
+            .position(|x| x.1)
+            .or_else(|| out.iter().position(|x| x.2))
+            .or_else(|| out.iter().rposition(|x| x.3));
+        if let Some(to) = cut {
+            out.truncate(to + 1);
+        }
+    }
+
+    out.into_iter().map(|x| x.0).collect()
+}
+
 /// Stage nodes for a fight (returns legs; each leg is a list of StagedNodes).
 fn stage_fight(
     fight: &FightSpec,
     data: &GameData,
+    rng: &mut AwayDice,
 ) -> Result<(Vec<Vec<StagedNode>>, StatContext), String> {
     let mut ctx = StatContext {
         zone_level_cap: None,
@@ -1684,91 +2455,104 @@ fn stage_fight(
             ctx.use_hp_boost = true;
             let mut legs = Vec::new();
             let from = if fight.from > 0 { fight.from } else { fight.ch };
+            let mut league_ra_consumed = false;
             for ch in from..=fight.ch {
-                let lc = data
-                    .league_chapters
-                    .get(&ch)
-                    .ok_or_else(|| format!("Missing league chapter {}", ch))?;
-                let src = if fight.is_night {
-                    &lc.story_nodes_night
-                } else {
-                    &lc.story_nodes_day
-                };
-                let mut nodes = Vec::new();
-                for n in src {
-                    let weather = match &n.weather {
-                        Some(Some(w)) => Some(w.clone()),
-                        Some(None) => None,
-                        None => None,
+                if let Some(lc) = data.league_chapters.get(&ch) {
+                    if !league_ra_consumed {
+                        league_ra_consumed = true;
+                        if let Some(&ridx) = data.region_by_key.get(&fight.reg) {
+                            let n_calls = data.regions[ridx].league_chapters.len() * 4;
+                            for _ in 0..n_calls {
+                                let _ = rng.next_f64();
+                            }
+                        }
+                    }
+                    let src = if fight.is_night {
+                        &lc.story_nodes_night
+                    } else {
+                        &lc.story_nodes_day
                     };
-                    match n.kind.as_str() {
-                        "heal" => nodes.push(StagedNode {
-                            kind: NodeKind::Heal,
-                            weather: None,
-                            is_night: fight.is_night,
-                        }),
-                        "gym" => {
-                            if let Some(ref g) = n.gym {
-                                nodes.push(StagedNode {
-                                    kind: NodeKind::GymBattle {
-                                        leader: g.leader.clone(),
-                                        double: g.double,
-                                        power: g.power,
-                                        elite: 0,
-                                        team: g.team.clone(),
-                                    },
-                                    weather,
-                                    is_night: fight.is_night,
-                                });
+                    let mut nodes = Vec::new();
+                    for n in src {
+                        let weather = match &n.weather {
+                            Some(Some(w)) => Some(w.clone()),
+                            Some(None) => None,
+                            None => None,
+                        };
+                        match n.kind.as_str() {
+                            "heal" => nodes.push(StagedNode {
+                                kind: NodeKind::Heal,
+                                weather: None,
+                                is_night: fight.is_night,
+                            }),
+                            "gym" => {
+                                if let Some(ref g) = n.gym {
+                                    nodes.push(StagedNode {
+                                        kind: NodeKind::GymBattle {
+                                            leader: g.leader.clone(),
+                                            double: g.double,
+                                            power: g.power,
+                                            elite: 0,
+                                            team: g.team.clone(),
+                                        },
+                                        weather,
+                                        is_night: fight.is_night,
+                                    });
+                                }
                             }
-                        }
-                        "trainer" => {
-                            if let Some(ref tr) = n.trainer {
-                                let pw = tr.power.unwrap_or(if tr.gym_trainer {
-                                    data.cfg.gym_trainer_damage
-                                } else {
-                                    1.0
-                                });
-                                nodes.push(StagedNode {
-                                    kind: NodeKind::TrainerBattle {
-                                        team: tr.team.clone(),
-                                        power: pw,
-                                        rank: tr.rank,
-                                        stat_mult: tr.stat_mult,
-                                    },
-                                    weather,
-                                    is_night: fight.is_night,
-                                });
+                            "trainer" => {
+                                if let Some(ref tr) = n.trainer {
+                                    let pw = tr.power.unwrap_or(if tr.gym_trainer {
+                                        data.cfg.gym_trainer_damage
+                                    } else {
+                                        1.0
+                                    });
+                                    nodes.push(StagedNode {
+                                        kind: NodeKind::TrainerBattle {
+                                            team: tr.team.clone(),
+                                            power: pw,
+                                            rank: tr.rank,
+                                            stat_mult: tr.stat_mult,
+                                            league: tr.league,
+                                        },
+                                        weather,
+                                        is_night: fight.is_night,
+                                    });
+                                }
                             }
-                        }
-                        "static" => {
-                            if let Some((fid, flv, fsh, fpw)) = n.static_foe {
-                                nodes.push(StagedNode {
-                                    kind: NodeKind::StaticBoss {
-                                        foe_id: fid,
-                                        level: flv,
-                                        shiny: fsh,
-                                        zone_id: None,
-                                        elite: 0,
-                                        chroma: 0,
-                                        power: fpw.unwrap_or(1.0),
-                                        hp_power: fpw.unwrap_or(1.0),
-                                        is_boss: false,
-                                        is_raid: false,
-                                        mega_raid_key: None,
-                                    },
-                                    weather,
-                                    is_night: fight.is_night,
-                                });
+                            "static" => {
+                                if let Some((fid, flv, fsh, fpw)) = n.static_foe {
+                                    nodes.push(StagedNode {
+                                        kind: NodeKind::StaticBoss {
+                                            foe_id: fid,
+                                            level: flv,
+                                            shiny: fsh,
+                                            zone_id: None,
+                                            elite: 0,
+                                            chroma: 0,
+                                            power: fpw.unwrap_or(1.0),
+                                            hp_power: fpw.unwrap_or(1.0),
+                                            is_boss: false,
+                                            is_raid: false,
+                                            mega_raid_key: None,
+                                        },
+                                        weather,
+                                        is_night: fight.is_night,
+                                    });
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
+                        if ch == fight.ch && !fight.route_grind && (n.kind == "gym" || n.chapter_boss) {
+                            break;
+                        }
                     }
-                    if ch == fight.ch && (n.kind == "gym" || n.chapter_boss) {
-                        break;
-                    }
+                    legs.push(nodes);
+                } else if let Some(sc) = data.story_chapters.get(&ch) {
+                    legs.push(stage_non_league_chapter(sc, fight, data, rng));
+                } else {
+                    return Err(format!("Missing chapter {}", ch));
                 }
-                legs.push(nodes);
             }
             Ok((legs, ctx))
         }
@@ -1819,6 +2603,19 @@ fn stage_fight(
     }
 }
 
+/// Run a single seeded XP trial (matching `train.js:measureXpAttempt`).
+pub fn run_xp_trial(
+    fight: &FightSpec,
+    team_inputs: &[MonInput],
+    seed: i32,
+    data: &GameData,
+    with_trace: bool,
+) -> TrialResult {
+    let mut f = fight.clone();
+    f.track_xp = true;
+    run_trial(&f, team_inputs, seed, data, with_trace)
+}
+
 /// Run a single seeded trial matching `sim.js:trialInSandbox`.
 pub fn run_trial(
     fight: &FightSpec,
@@ -1833,12 +2630,18 @@ pub fn run_trial(
             win: false,
             prog: 0.0,
             steps: 0,
+            xp: if fight.track_xp { Some(0) } else { None },
             error: Some("队伍为空".to_string()),
             trace: Vec::new(),
         };
     }
 
-    let (legs, ctx) = match stage_fight(fight, data) {
+    let trainer_key = fight.trainer_key.as_deref().unwrap_or(":");
+    let seed_key = format!("pcwr|{}|{}", fight.key, seed);
+    let mut rng = AwayDice::new(trainer_key, &seed_key, data.fo);
+    let mut trace = Vec::new();
+
+    let (legs, ctx) = match stage_fight(fight, data, &mut rng) {
         Ok(v) => v,
         Err(e) => {
             return TrialResult {
@@ -1846,16 +2649,12 @@ pub fn run_trial(
                 win: false,
                 prog: 0.0,
                 steps: 0,
+                xp: if fight.track_xp { Some(0) } else { None },
                 error: Some(e),
                 trace: Vec::new(),
             };
         }
     };
-
-    let trainer_key = fight.trainer_key.as_deref().unwrap_or(":");
-    let seed_key = format!("pcwr|{}|{}", fight.key, seed);
-    let mut rng = AwayDice::new(trainer_key, &seed_key, data.fo);
-    let mut trace = Vec::new();
 
     // Build team (for elite bosses & elite leagues, apply Game.eliteTeam: oneSpecies + teamApart + oneLegend)
     let mut team: Vec<Mon> = team_inputs.iter().map(|m| m.to_mon(data)).collect();
@@ -1891,19 +2690,34 @@ pub fn run_trial(
         }
     }
 
+    let level_cap = fight.xp_level_cap.unwrap_or(data.cfg.max_level);
+    let xp_enabled = fight.track_xp
+        || (fight.kind == "gym" && team.iter().any(|m| m.mine && m.level < level_cap));
+    let mut xp_tracker = XpTracker {
+        enabled: xp_enabled,
+        fight_reg: if fight.reg.is_empty() {
+            "kanto".to_string()
+        } else {
+            fight.reg.clone()
+        },
+        xp_region: fight.xp_region.clone().unwrap_or_else(|| {
+            if fight.reg.is_empty() {
+                "kanto".to_string()
+            } else {
+                fight.reg.clone()
+            }
+        }),
+        level_cap,
+        xp_buff_mult: fight.xp_buff_mult.unwrap_or(1.0),
+        buddy_uid: fight.buddy_uid.clone(),
+        buddy_ko: fight.buddy_ko,
+        wild_count: fight.wild_count,
+        trainer_key: trainer_key.to_string(),
+        initial: team.iter().map(|m| (m.level, m.xp)).collect(),
+    };
+
     let mut steps = 0i32;
     let num_legs = legs.len();
-
-    // Story `gym` calls `Adventure.buildChapter(from)` inside `trialInSandbox` after `setDice`,
-    // which invokes `Ra(from)` once to pick 4 trainer sprites per league chapter in the region.
-    if fight.kind == "gym" {
-        if let Some(&ridx) = data.region_by_key.get(&fight.reg) {
-            let n_calls = data.regions[ridx].league_chapters.len() * 4;
-            for _ in 0..n_calls {
-                let _ = rng.next_f64();
-            }
-        }
-    }
 
     for (leg_idx, nodes) in legs.iter().enumerate() {
         let last_leg = leg_idx == num_legs - 1;
@@ -1943,17 +2757,37 @@ pub fn run_trial(
                         win: true,
                         prog: 1.0,
                         steps,
+                        xp: total_xp_gained(&team, &xp_tracker, data),
                         error: None,
                         trace,
                     };
                 }
-                match start_node_battle(&nodes[node_idx], &mut team, &fight.reg, &ctx, data, &mut rng)
+                match start_node_battle(
+                    &nodes[node_idx],
+                    &mut team,
+                    &fight.reg,
+                    &ctx,
+                    data,
+                    &mut rng,
+                    &mut xp_tracker,
+                )
                 {
                     None => {
                         // Heal node: advances immediately
                         node_idx += 1;
                         if with_trace {
                             trace.push(format!("step={} node={} heal rng={}", steps, at, rng.calls));
+                        }
+                        if fight.route_grind && last_leg && at == to {
+                            return TrialResult {
+                                seed,
+                                win: true,
+                                prog: 1.0,
+                                steps,
+                                xp: total_xp_gained(&team, &xp_tracker, data),
+                                error: None,
+                                trace,
+                            };
                         }
                         continue;
                     }
@@ -1964,6 +2798,18 @@ pub fn run_trial(
                                 "step={} node={} battleStart foes={:?} rng={}",
                                 steps, at, ehp, rng.calls
                             ));
+                        }
+                        // Matches `sim.js:trialInSandbox`: `last && at === to && f.routeGrind && !has('defeat')`
+                        if fight.route_grind && last_leg && at == to {
+                            return TrialResult {
+                                seed,
+                                win: true,
+                                prog: 1.0,
+                                steps,
+                                xp: total_xp_gained(&team, &xp_tracker, data),
+                                error: None,
+                                trace,
+                            };
                         }
                         battle = Some(b);
                         continue;
@@ -2004,6 +2850,7 @@ pub fn run_trial(
                                 win: true,
                                 prog: 1.0,
                                 steps,
+                                xp: total_xp_gained(&team, &xp_tracker, data),
                                 error: None,
                                 trace,
                             };
@@ -2021,6 +2868,7 @@ pub fn run_trial(
                             win: false,
                             prog,
                             steps,
+                            xp: total_xp_gained(&team, &xp_tracker, data),
                             error: None,
                             trace,
                         };
@@ -2098,12 +2946,15 @@ pub fn run_trial(
                     if dmg > 0 {
                         damaged_boss_uid = Some(b.enemies[target_fi].uid.clone());
                     }
+                    if b.enemies[target_fi].hp.unwrap_or(1) <= 0 {
+                        award_ko_xp(b, &mut team, &mut xp_tracker, &ctx, data);
+                    }
                     if with_trace {
                         let mv = &data.moves[mv_idx as usize];
                         let ast = stats_of(&team[actor_idx], false, &ctx, data);
                         let dst = stats_of(&b.enemies[target_fi], false, &ctx, data);
                         trace.push(format!(
-                            "step={} T{} ally={} mv={}(pw={}) atk={} spa={} def={} spd={} dmg={} foe_hp={} rng={}",
+                            "step={} T{} ally={} mv={}(pw={}) atk={} spa={} def={} spd={} dmg={} foe_hp={} xp={:?} rng={}",
                             steps,
                             b.turn,
                             team[actor_idx].id,
@@ -2115,6 +2966,7 @@ pub fn run_trial(
                             dst.spd,
                             dmg,
                             b.enemies[target_fi].hp.unwrap_or(0),
+                            total_xp_gained(&team, &xp_tracker, data),
                             rng.calls
                         ));
                     }
@@ -2127,13 +2979,12 @@ pub fn run_trial(
                             win: true,
                             prog: 1.0,
                             steps,
+                            xp: total_xp_gained(&team, &xp_tracker, data),
                             error: None,
                             trace,
                         };
                     }
-                    if b.kind == BattleKind::Trainer && b.elite == 0 && !b.is_boss && !b.is_raid {
-                        let _ = rng.next_f64(); // `hn()` casino coin drop check (`la() < COINS.trainerChance`)
-                    }
+                    post_victory_rng(b, &mut rng);
                     battle = None;
                     node_idx += 1;
                     continue;
@@ -2146,6 +2997,7 @@ pub fn run_trial(
                         win: false,
                         prog,
                         steps,
+                        xp: total_xp_gained(&team, &xp_tracker, data),
                         error: None,
                         trace,
                     };
@@ -2160,6 +3012,7 @@ pub fn run_trial(
                             win: false,
                             prog,
                             steps,
+                            xp: total_xp_gained(&team, &xp_tracker, data),
                             error: None,
                             trace,
                         };
@@ -2176,6 +3029,7 @@ pub fn run_trial(
                                 win: false,
                                 prog,
                                 steps,
+                                xp: total_xp_gained(&team, &xp_tracker, data),
                                 error: None,
                                 trace,
                             };
@@ -2187,6 +3041,9 @@ pub fn run_trial(
                 let mut enemy_copy = b.enemies[actor_idx].clone();
                 let skip = pre_action_status(b, &mut enemy_copy, false, &ctx, data, &mut rng);
                 b.enemies[actor_idx] = enemy_copy;
+                if b.enemies[actor_idx].hp.unwrap_or(1) <= 0 {
+                    award_ko_xp(b, &mut team, &mut xp_tracker, &ctx, data);
+                }
 
                 if !skip {
                     let alive_ally_idxs: Vec<usize> = b
@@ -2287,6 +3144,7 @@ pub fn run_trial(
                         win: false,
                         prog,
                         steps,
+                        xp: total_xp_gained(&team, &xp_tracker, data),
                         error: None,
                         trace,
                     };
@@ -2299,13 +3157,12 @@ pub fn run_trial(
                             win: true,
                             prog: 1.0,
                             steps,
+                            xp: total_xp_gained(&team, &xp_tracker, data),
                             error: None,
                             trace,
                         };
                     }
-                    if b.kind == BattleKind::Trainer && b.elite == 0 && !b.is_boss && !b.is_raid {
-                        let _ = rng.next_f64(); // `hn()` casino coin drop check
-                    }
+                    post_victory_rng(b, &mut rng);
                     battle = None;
                     node_idx += 1;
                     continue;
@@ -2315,6 +3172,9 @@ pub fn run_trial(
                     let mut ec = b.enemies[actor_idx].clone();
                     post_action_status(b, &mut ec, false, &ctx, data);
                     b.enemies[actor_idx] = ec;
+                    if b.enemies[actor_idx].hp.unwrap_or(1) <= 0 {
+                        award_ko_xp(b, &mut team, &mut xp_tracker, &ctx, data);
+                    }
                     if b.alive_enemies_indices().is_empty() {
                         if last_leg && at == to {
                             return TrialResult {
@@ -2322,13 +3182,12 @@ pub fn run_trial(
                                 win: true,
                                 prog: 1.0,
                                 steps,
+                                xp: total_xp_gained(&team, &xp_tracker, data),
                                 error: None,
                                 trace,
                             };
                         }
-                        if b.kind == BattleKind::Trainer && b.elite == 0 && !b.is_boss && !b.is_raid {
-                            let _ = rng.next_f64(); // `hn()` casino coin drop check
-                        }
+                        post_victory_rng(b, &mut rng);
                         battle = None;
                         node_idx += 1;
                         continue;
@@ -2343,6 +3202,7 @@ pub fn run_trial(
         win: false,
         prog: 0.0,
         steps,
+        xp: total_xp_gained(&team, &xp_tracker, data),
         error: Some("步数超限".to_string()),
         trace,
     }
@@ -2399,13 +3259,26 @@ pub(crate) fn run_tower_trainer_node(
             power: 1.0,
             rank,
             stat_mult,
+            league: false,
         },
         weather: None,
         is_night: false,
     };
 
+    let mut dummy_xp = XpTracker {
+        enabled: false,
+        fight_reg: reg.to_string(),
+        xp_region: reg.to_string(),
+        level_cap: data.cfg.max_level,
+        xp_buff_mult: 1.0,
+        buddy_uid: None,
+        buddy_ko: 0,
+        wild_count: 0,
+        trainer_key: ":".to_string(),
+        initial: Vec::new(),
+    };
     let mut steps = 0i32;
-    let mut battle = match start_node_battle(&node, team, reg, ctx, data, rng) {
+    let mut battle = match start_node_battle(&node, team, reg, ctx, data, rng, &mut dummy_xp) {
         Some(b) => {
             steps += 1; // battle start step
             b

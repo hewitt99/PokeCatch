@@ -616,6 +616,7 @@ pub fn run_candy_floor_trial(
             win: false,
             prog: 0.0,
             steps: 0,
+            xp: None,
             error: Some("队伍为空".to_string()),
             trace: Vec::new(),
         };
@@ -635,6 +636,7 @@ pub fn run_candy_floor_trial(
             win: true,
             prog: 1.0,
             steps: 0,
+            xp: None,
             error: None,
             trace: Vec::new(),
         };
@@ -680,6 +682,7 @@ pub fn run_candy_floor_trial(
             win: false,
             prog: 0.0,
             steps: 0,
+            xp: None,
             error: Some(format!("糖果工厂属性池为空: {}", ctype)),
             trace: Vec::new(),
         };
@@ -702,6 +705,7 @@ pub fn run_candy_floor_trial(
         win: out.won,
         prog: out.prog,
         steps: out.steps,
+        xp: None,
         error: if out.err {
             Some("步数超限".to_string())
         } else {

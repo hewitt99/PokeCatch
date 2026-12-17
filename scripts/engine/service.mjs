@@ -127,6 +127,175 @@ export function createService() {
       }
     }
 
+    if (action === 'run' && input.mode === 'xp') {
+      const [engine] = await pool.acquire(1, input.version);
+      const cancel = () => { void engine.close(); };
+      signal?.addEventListener('abort', cancel, { once: true });
+      const t0 = performance.now();
+      try {
+        signal?.throwIfAborted();
+        const m = /^(gym|route):(\d+)$/.exec(String(input.fight || '').trim());
+        if (!m) throw new Error(`chromium --mode xp 仅支持 gym:<ch> 或 route:<ch>，收到：${input.fight}`);
+        const routeGrind = m[1] === 'route';
+        const ch = Number(m[2]);
+        const levelMode = input.level === 'max' ? 'max' : 'real';
+        const rawSeeds = input.seeds == null || input.seeds === '' ? '16' : String(input.seeds).trim();
+        let seeds;
+        const rm = /^(\d+)\.\.(\d+)$/.exec(rawSeeds);
+        if (rm) seeds = Array.from({ length: Number(rm[2]) - Number(rm[1]) + 1 }, (_, i) => Number(rm[1]) + i);
+        else if (/^\d+$/.test(rawSeeds)) seeds = Array.from({ length: Number(rawSeeds) }, (_, i) => 200 + i);
+        else seeds = rawSeeds.split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 0);
+
+        const teamTokens = (Array.isArray(input.team) ? input.team : String(input.team || '').split(','))
+          .map((s) => s.trim()).filter(Boolean);
+        if (!teamTokens.length) throw new Error('练级 xp 模式需要通过 --team 指定队员');
+
+        let boxDoc = null;
+        if (typeof input.text === 'string' && input.text.trim()) {
+          boxDoc = await engine.initialize(input.text);
+        }
+
+        const { page, version } = engine;
+        const xpRes = await page.evaluate(({ fightKey, routeGrind: rg, ch: chapter, levelMode: lm, teamTokens: toks, boxDoc: bd, seeds: seedList, snap }) => {
+          const N = window.__pcwrNS;
+          const G = N.Game;
+          const A = N.Adventure;
+          const maxLv = N.CONFIG.MAX_LEVEL || 100;
+          const reg = N.STORY.regionOf(chapter)?.key || 'kanto';
+          const mons = [];
+          if (bd && Array.isArray(bd.rows)) {
+            const byUid = new Map(bd.rows.map((r) => [r.uid, r]));
+            const byLine = new Map(bd.rows.map((r) => [String(r.line), r]));
+            for (const tok of toks) {
+              const row = byUid.get(tok) || byLine.get(tok) || bd.rows.find((r) => r.code === tok);
+              if (!row) throw new Error(`BOX 中找不到队员：${tok}`);
+              mons.push({
+                uid: row.uid,
+                id: row.id,
+                level: lm === 'max' ? maxLv : row.level,
+                xp: 0,
+                rank: row.rank || 0,
+                shiny: !!row.shiny,
+                caughtAt: 1,
+                reg: G.regionOfDex(row.id),
+              });
+            }
+          } else {
+            toks.forEach((tok, i) => {
+              const pm = /^#?(\d+)(?:@(\d+))?(?::(\d+))?(?::(shiny|1|true))?$/i.exec(tok);
+              if (!pm) throw new Error(`无效的 --team 规格：${tok}`);
+              const id = Number(pm[1]);
+              mons.push({
+                uid: `x${i + 1}`,
+                id,
+                level: lm === 'max' ? maxLv : Number(pm[2] || maxLv),
+                xp: 0,
+                rank: Number(pm[3] || 0),
+                shiny: !!pm[4],
+                caughtAt: 1,
+                reg: G.regionOfDex(id),
+              });
+            });
+          }
+
+          const base = G.freshState();
+          base.muted = true;
+          base.road = null;
+          base.trainer = { name: 'BOX' };
+          base.wildN = Number(snap?.wildCount || 0);
+          base.mons = mons;
+          base.team = mons.map((x) => x.uid);
+          // Match region unlock so xpRegion = fight.reg
+          let unlocked = chapter;
+          for (let c = chapter; c < (N.STORY.CHAPTERS || []).length; c++) {
+            if (N.STORY.regionOf(c)?.key === reg) unlocked = c;
+          }
+          G.sandbox(base, () => {
+            const adv = A.ensure();
+            adv.unlocked = unlocked;
+            adv.chapter = chapter;
+            adv.townAt = G.time();
+            adv.townAny = G.now();
+          });
+
+          const fight = { key: fightKey, kind: 'gym', ch: chapter, from: chapter, reg, gym: !rg, routeGrind: rg };
+          const trials = [];
+          let xpSum = 0, stepSum = 0, wins = 0, xpWin = 0, winN = 0;
+          for (const seed of seedList) {
+            const clone = JSON.parse(JSON.stringify(base));
+            let res = { seed, xp: 0, steps: 0, win: false, prog: 0 };
+            G.sandbox(clone, () => {
+              const before = {};
+              for (const x of mons) {
+                const cur = G.getMon(x.uid);
+                if (cur) before[x.uid] = [cur.level, cur.xp];
+              }
+              const r = PCWR.sim.trialInSandbox(fight, seed);
+              let totalXp = 0;
+              for (const x of mons) {
+                const cur = G.getMon(x.uid);
+                if (cur && before[x.uid]) {
+                  const [lv0, xp0] = before[x.uid];
+                  if (cur.level > lv0 || (cur.level === lv0 && cur.xp > xp0)) {
+                    let sum = cur.xp - xp0;
+                    for (let l = lv0; l < cur.level; l++) sum += Math.max(0, +G.xpForNext(l, cur) || 0);
+                    totalXp += Math.max(0, sum);
+                  }
+                }
+              }
+              res = { seed, xp: totalXp, steps: Math.max(0, +r?.steps || 0), win: !!r?.win, prog: Number(r?.prog || 0) };
+            });
+            trials.push(res);
+            xpSum += res.xp;
+            stepSum += Math.max(1, res.steps || 1);
+            if (res.win) { wins++; xpWin += res.xp; winN++; }
+          }
+          const n = trials.length;
+          const avg_xp = n ? xpSum / n : 0;
+          const avg_steps = n ? stepSum / n : 0;
+          return {
+            reg,
+            trials,
+            n,
+            avg_xp,
+            avg_steps,
+            win_rate: n ? wins / n : 0,
+            xp_on_win: winN ? xpWin / winN : 0,
+            xp_eff: avg_steps > 0 ? avg_xp / avg_steps : 0,
+            team: mons.map((x) => ({ uid: x.uid, id: x.id, name: G.DEX?.[x.id]?.name || `#${x.id}`, level: x.level, rank: x.rank, shiny: x.shiny })),
+          };
+        }, { fightKey: input.fight, routeGrind, ch, levelMode, teamTokens, boxDoc, seeds, snap: input.snapshot || null });
+
+        return {
+          version,
+          backend: 'chromium',
+          fight: input.fight,
+          title: `${routeGrind ? '野外刷级' : '道馆/联盟'} Ch.${ch} (${xpRes.reg})`,
+          when: new Date().toISOString(),
+          level: levelMode,
+          imported: boxDoc ? boxDoc.rows.length : 0,
+          warnings: [],
+          xp: {
+            trials: xpRes.trials,
+            n: xpRes.n,
+            avg_xp: xpRes.avg_xp,
+            avg_steps: xpRes.avg_steps,
+            win_rate: xpRes.win_rate,
+            xp_on_win: xpRes.xp_on_win,
+            xp_eff: xpRes.xp_eff,
+            team: xpRes.team,
+          },
+          elapsedMs: Math.round(performance.now() - t0),
+        };
+      } catch (e) {
+        signal?.throwIfAborted();
+        throw clipPageError(e);
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+        await pool.release([engine]);
+      }
+    }
+
     if (typeof input.text !== 'string' || !input.text.trim()) throw new Error('请导入 BOX 原文');
 
     if (action === 'import') {
