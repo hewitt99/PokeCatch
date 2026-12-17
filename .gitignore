@@ -12,6 +12,7 @@ dist/
 coverage/
 engine-wasm/target/
 offline/data/
+extension/wasm/game_data.json
 
 # Personal box dumps (not for the repo)
 box.txt

@@ -1,6 +1,6 @@
 # PokeCatch 助手 PRD
 
-- 版本：对照扩展 **v1.10.0**。游戏客户端版本另记为 `BUILD`，两者不能混用。
+- 版本：对照扩展 **v2.0.0**。游戏客户端版本另记为 `BUILD`，两者不能混用。
 - 状态：第 2–4 节描述扩展现状；第 5 节描述 BOX 离线推演；第 6–8 节区分可信标准、已验证范围和待对照项。
 
 ## 1. 产品定位与边界
@@ -138,10 +138,19 @@
 
 ## 8. 交付状态与路线图
 
+- **v2.0.0（2026-12-17）Rust WASM 厚接入 Chrome 助手（换默认引擎）**：
+  - **架构切流**：新增 `extension/content/wasm-bridge.js`（`ISOLATED` world Worker 并发池 + `cancelAll()` 即时终止重建 + BUILD 强门禁）、`extension/src/wasm-worker.js`、`extension/src/wasm-adapter.js` 与 `extension/src/wasm-host.js`（50 条结构化环形日志 + `pcwr-debug=1` 暴露 `window.__pcwrWasm`）；同步脚本 `npm run ext:wasm` 校验三文件 SHA-256。
+  - **一次切完**：战斗/活动 9 类（`zone`、`elite`、`gym`、`league`、`legmega`、`mega`、`wb`、`raid`、`candy`）及练级（`train.js` 走 `score_teams` / `run_trials` / `xp_trials`）全部一次切至 Rust WASM `call_json`（固定 `tier: "parity"` 12/36/60 局、无 `Game.sandbox` 回退）；推荐禁用对齐精确 `(id, shiny)` `ExcludeKey` 与缓存指纹；`predict/*` 保持 `fixedRoll` 不动。
+  - **XP 引擎与 CLI**：提取全量 909 物种 `base_exp`、XP 公式配置与 71 个非联盟剧情章节进 `game_data.json`，`engine-wasm` 新增 `op: "xp_trials"`；CLI 新增 `--mode xp`（支持 `--backend wasm` 与 `--backend chromium` 逐种子对照）。
+  - **严格验收总闸（全部 exit 0）**：
+    - `npm run wasm:test`：5/5 PASS（含 `xp_trials_league_and_wild_smoke`）。
+    - `npm run wasm:parity -- --json-out /tmp/pcwr-parity-report.json`：**701/701 逐种子 0 偏差**（原有 12 类战斗 621 种子 + 新增 5 组练级 XP 80 种子：满血通关、战中升级、冠军残血/团灭部分 XP、深灰野外+训练师、城都野外刷级）。
+    - `npm test`：49/49 PASS（含 `wasm-adapter.test.mjs` 全部 9 类场次、精确禁用、练级 XP 字段单测）。
+    - `npm run ext:verify -- --json-out /tmp/pcwr-ext-verify.json`：**20/20 PASS**（BUILD 强门禁、中断恢复、环形日志、战斗 0 偏差、双轨保底、精确禁用、目标四档、练级联盟+野外 0 偏差且 `Game.sandbox` 0 调用、`predict/*` 回归与 `Game.S` 0 字节变更）。
 - **2026-12-16 Rust WASM 离线战斗引擎与两栏重构验收**：
   - 在 `engine-wasm/` 用 Rust 完整复刻 `app.0858e68d80.js` 的 `Ro/hash53 + SFC32` 随机流、`statsOf/maxHp/moves/counterParts`、`Adventure.step` 战斗状态机、全部 Phase 1（`zone` / `elite` / `legmega` / `mega` / `gym` / `league` / `wb:capture`）与 Phase 2（`wb:shield` / `raid` 2+2 / `candy` 完整深度与探针层）场次，以及 `parity`(60) / `fast`(200) / `deep`(1000 + Beam + 2-swap) 三档搜索。
   - 逐种子精度对拍（`npm run wasm:parity`）：对照 Playwright 原生 `Game.sandbox`，覆盖 12 类场次共 **621/621 逐种子 0 偏差**（单线程提速 8.0x–36.7x）。
-  - 离线网页（`offline/`）精简为两栏免导入 UI（左 `01 挑战设置` | 右 `02 历史结果`），纯前端 Web Worker 池并发跑 Rust WASM，支持快速 200 局 / 深度 1000 局、点击物种禁用重推、即时停止不覆写旧结果、本地 20 条历史与导出 JSON；Node CLI（`scripts/engine/run.mjs`）默认切换至 `wasm-service.mjs`（`worker_threads`），保留 `--backend chromium` 回退对照及全量 BOX/快照/四模式能力。Chrome 扩展（`extension/`）保持不变。
+  - 离线网页（`offline/`）为两栏 WASM UI（左 `01 挑战设置` | 右 `02 历史结果`）：可选导入 `## BOX` 八列表；模式含全图鉴推荐、盒内配对、提升目标四档（升阶/Mega/捕捉缺口，≥90% 达标）；结果卡分标异色 / Mega / 异色Mega，推荐禁用按 `(id, shiny)` 精确排除不连带普通种；快速 200 / 深度 1000 局。Node CLI（`scripts/engine/run.mjs`）默认 `wasm-service.mjs`，保留 `--backend chromium` 与全量 BOX/四模式。Chrome 扩展（`extension/`）保持不变。
 - **v1.9.1：离线简体 UI。** 本机 `dist/i18n/zh-Hans.json` 注入后场次与结果中文显示；缺包不可用。计算路径未改，精度仍未对照。
 - **v1.9.0：离线已跑通，精度未对照。** 本机两份包均未公开 BUILD。`app.0858e68d80.js` 的 SHA-256 为 `0858e68d80b9b09d094c69024aee81f45dd2e65132dae8817fe8af2a1e54a39e`，`app.5718a4349b.js` 为 `5718a4349b4ceb6f57aa773ea5ad700f62535f0b44668933f931273a72c2a52b`。旧包不具备新包全部日程入口，不保证跨版活动可用。
 - **导入与只读**：本轮 BOX 为 796/796 行，含数字形态 55 行、字母形态 12 行，同编号多余个体 79 行；另读联盟/传说/周二进度 6/60/8 条、超级石 42 条、异色图鉴 6 区。该数量只描述本次样本，不写入解析逻辑。

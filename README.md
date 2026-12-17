@@ -8,11 +8,11 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 
 准备 Node.js 20+ 与你自己的 `dist/app.<hash>.js`，首次安装依赖 `npm ci`。更新客户端后联网执行一次 `npm run i18n`（写入本机 `dist/i18n/zh-Hans.json`），再执行 `npm run wasm:data` 提取结构化 `offline/data/game_data.json`（均不入库；缺包拒绝启动）；若修改了 Rust 源码则跑 `npm run wasm:build`。之后可以完全断网执行 `npm run offline`，浏览器会打开 `http://127.0.0.1:4173/`；用 `Ctrl+C` 结束（可用 `PORT` 改端口、`npm run offline -- --no-open` 只启动服务）。
 
-### 1. 离线网页（极简两栏、免 BOX 导入、纯前端 Web Worker 并发）
+### 1. 离线网页（两栏 WASM · 可选 BOX 导入）
 
-- **两栏结构**（左 `01 挑战设置` | 右 `02 历史结果`）：无需导入 `box.txt`、无需后台启动 Chromium，页面加载本机 `pokecatch_wasm_bg.wasm` + `game_data.json` 后按本机 CPU 核心数自动拉起 Web Worker 并发池。
-- **全图鉴推荐阵容（`recommend`）**：按 0 阶→5 阶由低到高搜索，找到 100% 稳赢的最低等阶立即停搜。支持**快速（定稿 200 局，秒级出队）**与**深度（定稿 1000 局 + Beam Search + 2-swap）**两档；限时活动自动套用内置假想模板。
-- **逐物种禁用与历史对比**：点击右侧推荐队中的任意精灵即可加入禁用列表并一键「按禁用重推」；随时可点「■ 停止」即时中止所有 Worker（不覆写旧结果）；最多保留 20 条结果到本地站点数据，支持一键导出 JSON。
+- **两栏结构**（左 `01 挑战设置` | 右 `02 历史结果`）：无需后台 Chromium，页面加载本机 `pokecatch_wasm_bg.wasm` + `game_data.json` 后按本机 CPU 核心数拉起 Web Worker 并发池。
+- **三种模式**：**全图鉴推荐**（可不导入盒子，假想满级找最低稳赢等阶）、**盒内配对**（只搜已导入 BOX 中符合本场资格的个体）、**提升目标**（四档假想养成，列出升阶 / 超级进化 / 捕捉缺口，定稿 ≥90% 标达标）。导入格式与 CLI 相同：Markdown `## BOX` 八列表，支持文件 / 拖入 / 粘贴，本地缓存盒子原文。
+- **形态标识与变体禁用**：结果卡区分 `异色` / `Mega` / `异色Mega`；推荐模式下点击精灵按 `(id, 异色)` 精确禁用，不连带同基种普通形态。支持**快速（定稿 200 局）**与**深度（定稿 1000 局 + Beam + 2-swap）**；可随时「■ 停止」；最多保留 20 条历史并导出 JSON。
 
 ### 2. Node CLI（保留完整 BOX 导入、四种模式与活动快照）
 
@@ -21,26 +21,31 @@ CLI 默认走 Rust WASM 多线程后端（`--backend wasm`，可用 `--backend c
 CLI 的 `source: "manual"` 是假设，不是实时周历。真实快照用 `source: "snapshot"`，绑定场次 `key`、版本 `version`、巴黎时区 `Europe/Paris`、`when` 及半开区间 `validFrom` 至 `validUntil`；时间用毫秒或带时区 ISO。手选时间不能与快照冲突。可另加 `away: ["box12"]` 和 `taste: {"box7": 12}`（有增减属性的个体，原生强度 0–25，不含 0）。
 
 ```bash
-# 提取数据 / 构建 WASM / 逐种子精度对拍（vs 原生 Playwright Game.sandbox）
+# 提取数据 / 构建 WASM / 同步至扩展 / 逐种子精度对拍（含战斗+练级 XP）
 npm run wasm:data
 npm run wasm:build
+npm run ext:wasm
 npm run wasm:parity
+npm run ext:verify
 
 # CLI 常用命令（默认 --backend wasm；可加 --backend chromium 对照）
 npm run engine -- --inspect --box box.txt
 npm run engine -- --list --out /tmp/pokecatch-catalog.json
 npm run engine -- --fight zone:150 --team 581,156,179,357,321,12 --level max --when 2026-12-15T10:00:00Z
 npm run engine -- --fight zone:150 --mode search --level real --out /tmp/pokecatch-result.json
-npm run engine -- --fight zone:150 --mode recommend --tier fast --exclude 49316,72081
+npm run engine -- --fight zone:150 --mode recommend --tier fast --exclude 49316,72081  # 禁该 id 的普通+异色，不连带基种
 npm run engine -- --fight zone:150 --mode recommend --tier deep
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
+npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --seeds 16 --json
 ```
 
 示例行号只适用于本次样本。活动 JSON 取目录中该场次的 `template` 对象，单独另存；原始盖欧卡 `:7` 捕捉、`:1`–`:5` 精英、`:6` 异色。胜率只计击倒，不含捕获球。世界首领护盾看伤害，糖果看深度。`--extra 120` 另跑手选队复核，不改变定稿；`--json` 输出结构化结果，`--out` 不覆盖已有文件。不要提交个人快照或结果。
 
-默认优先 `app.0858e68d80.js`，离线 UI 与场次目录使用本机简体包（`zh-Hans`）；缺包不可用。Rust WASM 引擎已通过 `npm run wasm:parity`（Phase 1 + Phase 2 全 12 类场次 **621/621 逐种子 0 偏差**对拍原生 `Game.sandbox`），详见 [PRD 验收记录](docs/PRD.md)。
+默认优先 `app.0858e68d80.js`，离线 UI 与场次目录使用本机简体包（`zh-Hans`）；缺包不可用。Rust WASM 引擎已通过 `npm run wasm:parity`（Phase 1 + Phase 2 + Phase 3 练级 XP 全 17 场景 **701/701 逐种子 0 偏差**对拍原生 `Game.sandbox`），详见 [PRD 验收记录](docs/PRD.md)。
 
 ## 安装
+
+> 首次加载或更新游戏客户端后，先执行 `npm run wasm:data && npm run ext:wasm` 同步 `extension/wasm/game_data.json`（该大文件不入库），再加载扩展。
 
 1. Chrome 打开 `chrome://extensions`
 2. 打开「开发者模式」
@@ -76,9 +81,9 @@ npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode sea
 
 「目标四档」即使在大 BOX 下也会为假想 Mega、原始形态和已有个体升至满阶预留位置。定稿队用到这些方案时会列出补石、捕捉或升阶缺口；没有缺口不代表已达到 90% 胜率。
 
-**只读存档**：战斗模拟只在本地副本上进行。预测读游标与 `fixedRoll` 流，不写回游戏。
+**只读存档**：自 v2.0.0 起，扩展内全部战斗（传说 / 联盟 / 活动）与练级推演均在 `ISOLATED` world 的 Rust WASM Worker 池上执行（固定 `parity` 档位 12/36/60 局、无 `Game.sandbox` 回退），不写回游戏；预测（闪光 / 超级石 / 化石 / 收集）继续读取 `fixedRoll` 游标。
 
-调试：`localStorage.setItem('pcwr-debug','1')` 后刷新 → 放宽 BUILD 门禁（胜率计算），并暴露 `window.__pcwr`。BUILD 不一致时预测仍可用，但会提示可能偏离。
+调试：`localStorage.setItem('pcwr-debug','1')` 后刷新 → 输出紧凑结构化 `[pcwr-wasm]` 日志，并暴露 `window.__pcwr` 与 `window.__pcwrWasm`（`status()`、`logs(n)`、`dumpReport()`、`ping()`、`call(req)`）。BUILD 强门禁：当 `game_data.meta.build` 与页面 `window.BUILD` 不一致时自动阻断战斗与练级 RPC 并提示同步数据，预测功能不受影响。
 
 ## 风险
 
@@ -104,7 +109,8 @@ PCWR_OFFLINE_TEST=1 npm test
 6. 活动：超级团体战天气窗内出现卡片；「胜率 / 找阵容 / 推荐 / 目标」用当前 6 人队（找阵容=盒内；推荐=全图鉴稳赢最低等阶）
 7. 活动：顶部 pill 可筛开放中 / 已捕获 / 糖果等；卡头显示状态徽标与缓存胜率或期望层；糖果工厂「深度 / 找阵容」且不改真存档 `S.candy`
 8. 活动：巴黎时区周二、卡洛斯已解锁时出现「传说超级团体战」卡；按当前步骤（捕捉 / 精英 / 异色）算「胜率 / 找阵容 / 推荐 / 目标」（`zone:` 队 + 精英规则），不算球概率。找阵容/目标按盒子不同练度搜，计算会明显变慢；0% 或报错时卡片上有进度和诊断原文
-9. 任意可挑战场次点「推荐」：等阶由低到高，稳赢最低档即停；结果 Tab 显示缺口；可禁精灵后「按禁用重推」
+9. 任意可挑战场次点「推荐」：等阶由低到高，稳赢最低档即停；结果 Tab 显示缺口；可按 `(id, 异色)` 精确禁精灵后「按禁用重推」
+10. 开启 `localStorage.setItem('pcwr-debug','1')` 刷新，控制台执行 `await window.__pcwrWasm.status()` 与 `await window.__pcwrWasm.dumpReport()`：确认 Worker 核数、BUILD 匹配且战斗/练级每条 RPC 均走 `pokecatch_wasm`、无沙箱回退、点击「停止」即时中断恢复
 
 ## 结构
 
@@ -112,9 +118,10 @@ PCWR_OFFLINE_TEST=1 npm test
 extension/
   manifest.json
   popup.html          # 工具栏说明，无 Service Worker
-  content/early.js
-  content/boot.js
-  src/bridge.js · team.js · fights.js · candy-run.js · sim.js · train.js · target.js · recommend.js
+  content/early.js · boot.js · wasm-bridge.js (ISOLATED Worker 池 + BUILD 门禁)
+  wasm/               # pokecatch_wasm.js · pokecatch_wasm_bg.wasm · game_data.json（npm run ext:wasm 同步）
+  src/bridge.js · team.js · fights.js · wasm-adapter.js · wasm-host.js · wasm-worker.js
+  src/candy-run.js · sim.js · train.js · target.js · recommend.js
   src/ui.js · ui-predict.js · cache.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
 docs/PRD.md

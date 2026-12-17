@@ -850,16 +850,55 @@
     };
   }
 
-  function fitsInBase(f, uids, base) {
-    let ok = false;
+  function fitsInTeam(f, uids) {
     try {
-      PCWR.bridge.ns().Game.sandbox({ ...base, muted: true, road: null }, () => {
-        ok = PCWR.team.fits(f, uids);
-      });
+      return !!PCWR.team.fits(f, uids);
     } catch {
-      ok = false;
+      return false;
     }
-    return ok;
+  }
+
+  /** Read-only chapter foe list for carrier pool heuristics (never calls Game.sandbox). */
+  function foesOfChapter(f) {
+    const N = PCWR.bridge.ns();
+    const ST = N.STORY;
+    const C = N.CONFIG || {};
+    const maxLv = C.MAX_LEVEL || 100;
+    const seen = new Map();
+    const fromCh = Math.max(0, Math.floor(+(f.from ?? f.ch ?? 0)));
+    const toCh = Math.max(fromCh, Math.floor(+(f.ch ?? fromCh)));
+    const add = (id, level, boss = false) => {
+      const n = Math.floor(+id || 0);
+      if (n > 0 && !seen.has(n)) {
+        seen.set(n, { id: n, level: Math.floor(+level || maxLv), boss });
+      }
+    };
+    for (let ch = fromCh; ch <= toCh; ch++) {
+      const chapter = ST?.CHAPTERS?.[ch];
+      if (!chapter) continue;
+      for (const s of chapter.steps || []) {
+        if (s.kind === 'gym' && Array.isArray(s.team)) {
+          for (const [id, lv] of s.team) add(id, lv, true);
+        } else if (s.kind === 'static' && s.id) {
+          add(s.id, s.level || maxLv, !!s.chapterBoss);
+        } else if (s.kind === 'trainer' && Array.isArray(s.team)) {
+          for (const [id, lv] of s.team) add(id, lv, false);
+        } else if (s.kind === 'route') {
+          if (Array.isArray(s.pool)) {
+            for (const p of s.pool) add(p.id, p.max || s.lv?.[1] || maxLv, false);
+          } else if (Array.isArray(s.species)) {
+            for (const id of s.species) add(id, s.lv?.[1] || maxLv, false);
+          } else if (Array.isArray(s.areas)) {
+            for (const area of s.areas) {
+              for (const row of N.ENCOUNTERS?.[area] || []) {
+                add(row[0], s.lv?.[1] || row[2] || maxLv, false);
+              }
+            }
+          }
+        }
+      }
+    }
+    return [...seen.values()];
   }
 
   function baseWithMons(mons) {
@@ -871,6 +910,22 @@
       if (!base.mons.some((x) => x && x.uid === m.uid)) base.mons.push(m);
     }
     return base;
+  }
+
+  function teamInputsFromUids(uids) {
+    const G = PCWR.bridge.ns().Game;
+    const out = [];
+    for (const u of uids) {
+      const m = G.getMon(u);
+      if (!m) continue;
+      const inp = PCWR.wasmAdapter.monToInput(m, { atCap: false });
+      if (inp) out.push(inp);
+    }
+    return out;
+  }
+
+  function seq(start, count) {
+    return Array.from({ length: count }, (_, i) => start + i);
   }
 
   async function buildCarrierPool(f, foes, job) {
@@ -904,34 +959,55 @@
     return PCWR.chance.dedupeByKind(raw, kindOf);
   }
 
-  function fillWithFixed(f, fixedUids, pool, base) {
+  function fillWithFixed(f, fixedUids, pool) {
     const size = PCWR.team.teamSize(f);
     const out = [...fixedUids];
     for (const p of pool) {
       if (out.length >= size) break;
       if (out.includes(p.uid)) continue;
       const next = [...out, p.uid];
-      if (fitsInBase(f, next, base) && PCWR.team.canFight(f, p.mon)) {
+      if (fitsInTeam(f, next) && PCWR.team.canFight(f, p.mon)) {
         out.push(p.uid);
       }
     }
     return out.slice(0, size);
   }
 
-  function simulateChapter(f, teamUids, runs, job) {
-    const G = PCWR.bridge.ns().Game;
-    const base = baseWithMons(
-      teamUids.map((u) => G.getMon(u)).filter(Boolean),
-    );
-    const mockJob = job || { stop: false, runs: 0, total: runs };
-    // 练级 must use real levels (win-rate sims default to Lv.100).
-    const player = PCWR.sim.makePlayer(f, mockJob, base, null, { atCap: false });
-    return player.final(teamUids, runs);
+  async function simulateChapter(f, teamUids, runs, job) {
+    if (job?.stop) throw new Error('stopped');
+    const spec = PCWR.wasmAdapter.fightToSpec(f, { trackXp: false });
+    const inputs = teamInputsFromUids(teamUids);
+    const resp = await PCWR.wasmHost.runTrials(spec, inputs, seq(1000, runs));
+    if (job?.stop) throw new Error('stopped');
+    const trials = Array.isArray(resp?.trials) ? resp.trials : [];
+    const n = trials.length || Math.max(0, +resp?.n || runs);
+    const wins =
+      resp?.wins != null ? +resp.wins : trials.filter((t) => t && t.win).length;
+    const prog =
+      resp?.prog != null
+        ? +resp.prog
+        : n
+          ? trials.reduce((s, t) => s + (+t?.prog || 0), 0) / n
+          : 0;
+    const steps = trials.length
+      ? PCWR.chance.avgWonSteps(trials)
+      : resp?.steps_avg != null
+        ? +resp.steps_avg
+        : 0;
+    return {
+      uids: [...teamUids],
+      wins,
+      n,
+      rate: n ? wins / n : 0,
+      prog,
+      steps,
+      pct: PCWR.chance.pct(wins, n),
+    };
   }
 
   /**
-   * One grind attempt: XP already granted mid-run (trainers/wild) + steps taken.
-   * Clear → full-chapter XP and full steps; wipe → partial XP and steps so far.
+   * Sandbox oracle helper (kept only for offline parity checks; production
+   * training uses `sampleXpProfile` -> Rust WASM `op: "xp_trials"`).
    */
   function measureXpAttempt(f, teamUids, seed) {
     const G = PCWR.bridge.ns().Game;
@@ -974,74 +1050,72 @@
     return out;
   }
 
-  /** Expected XP / expected steps over attempts (wins + losses). */
+  /** Expected XP / expected steps over attempts (wins + losses) via Rust WASM `xp_trials`. */
   async function sampleXpProfile(f, teamUids, n = XP_SAMPLES) {
-    let xpSum = 0;
-    let stepSum = 0;
-    let wins = 0;
-    let xpWin = 0;
-    let winN = 0;
-    for (let i = 0; i < n; i++) {
-      const r = measureXpAttempt(f, teamUids, 200 + i);
-      xpSum += r.xp;
-      stepSum += Math.max(1, r.steps || 1);
-      if (r.win) {
-        wins++;
-        xpWin += r.xp;
-        winN++;
-      }
-      if (i % 4 === 3) await yield0();
-    }
-    const avgXp = xpSum / n;
-    const avgSteps = stepSum / n;
+    const spec = PCWR.wasmAdapter.fightToSpec(f, { trackXp: true });
+    const inputs = teamInputsFromUids(teamUids);
+    const seeds = seq(200, n);
+    const resp = await PCWR.wasmHost.xpTrials(spec, inputs, seeds);
+    const avgXp = +resp?.avg_xp || 0;
+    const avgSteps = +resp?.avg_steps || 1;
+    const winRate = +resp?.win_rate || 0;
+    const xpOnWin = +resp?.xp_on_win || 0;
+    const xpEff = resp?.xp_eff != null ? +resp.xp_eff : avgXp / Math.max(1, avgSteps);
     return {
-      n,
+      n: +resp?.n || n,
       avgXp,
       avgSteps,
-      winRate: wins / n,
-      xpOnWin: winN ? xpWin / winN : 0,
+      winRate,
+      xpOnWin,
       /** Real-time proxy: expected XP per Adventure.step across all attempts. */
-      xpEff: avgXp / Math.max(1, avgSteps),
+      xpEff,
     };
   }
 
   async function searchTeamForChapter(f, traineeUids, job) {
-    const G = PCWR.bridge.ns().Game;
-    const foes = PCWR.sim.foesOf(f);
+    const foes = foesOfChapter(f);
     const pool = await buildCarrierPool(f, foes, job);
-    const allMons = [
-      ...pool.map((p) => p.mon),
-      ...traineeUids.map((u) => G.getMon(u)).filter(Boolean),
-    ];
-    const base = baseWithMons(allMons);
-    const player = PCWR.sim.makePlayer(f, job, base, null, { atCap: false });
-
-    let team = fillWithFixed(f, traineeUids, pool, base);
+    let team = fillWithFixed(f, traineeUids, pool);
     if (!team.length) return null;
 
-    const scoreOne = async (uids) => {
-      const s = await player.score(uids, 0, SCREEN);
-      return { uids, s: s.s, steps: s.steps };
+    const spec = PCWR.wasmAdapter.fightToSpec(f, { trackXp: false });
+    const scoreBatch = async (candTeams) => {
+      if (!candTeams.length) return [];
+      const payload = candTeams.map((uids) => teamInputsFromUids(uids));
+      const stats = await PCWR.wasmHost.scoreTeams(spec, payload, 0, SCREEN);
+      return candTeams.map((uids, idx) => {
+        const st = stats?.[idx] || {};
+        return {
+          uids,
+          s: +st.score || 0,
+          steps: +st.steps_avg || 0,
+        };
+      });
     };
 
-    let best = await scoreOne(team);
+    let [best] = await scoreBatch([team]);
     const top = pool.slice(0, CAND_TOP);
     for (const p of top) {
       if (job.stop) throw new Error('stopped');
-      await yield0();
+      const candidates = [];
       for (let i = 0; i < team.length; i++) {
         if (traineeUids.includes(team[i])) continue;
         const next = team.map((u, j) => (j === i ? p.uid : u));
-        if (!fitsInBase(f, next, base)) continue;
-        const cand = await scoreOne(next);
+        if (!fitsInTeam(f, next)) continue;
+        candidates.push(next);
+      }
+      if (!candidates.length) continue;
+      const scored = await scoreBatch(candidates);
+      if (job.stop) throw new Error('stopped');
+      for (const cand of scored) {
         if (cand.s > best.s || (cand.s === best.s && cand.steps < best.steps)) {
           best = cand;
-          team = next;
+          team = cand.uids;
         }
       }
     }
 
-    return player.final(best.uids, FINAL);
+    return simulateChapter(f, best.uids, FINAL, job);
   }
 
   function defaultTargetLevel(candidates, trainees) {
@@ -1486,6 +1560,9 @@
 
   function stop() {
     if (trainJob) trainJob.stop = true;
+    try {
+      PCWR.wasmHost?.stop?.();
+    } catch {}
   }
 
   function busy() {

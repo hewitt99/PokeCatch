@@ -86,11 +86,14 @@
       state.results = { ...results, ...state.results };
       state.cacheMeta = { ...meta, ...state.cacheMeta };
       for (const [key, row] of Object.entries(state.results)) {
+        const recEx = row.recommend?.exclude || row.recommend?.excludeIds;
         if (
-          row.recommend?.excludeIds &&
+          recEx &&
           !Object.prototype.hasOwnProperty.call(state.excludeByFight, key)
         ) {
-          state.excludeByFight[key] = [...row.recommend.excludeIds];
+          state.excludeByFight[key] = PCWR.wasmAdapter
+            ? PCWR.wasmAdapter.normalizeExclude(recEx)
+            : [...recEx];
         }
         if (!state.panes[key]) {
           if (row.recommend) state.panes[key] = 'recommend';
@@ -141,8 +144,9 @@
           fight,
           kind === 'recommend'
             ? {
-                excludeIds:
+                exclude:
                   state.excludeByFight[key] ||
+                  state.results[key]?.recommend?.exclude ||
                   state.results[key]?.recommend?.excludeIds,
               }
             : {},
@@ -897,12 +901,15 @@
       }
       if (banBtn.dataset.banId != null && fightKey) {
         const id = Math.floor(+banBtn.dataset.banId);
+        const shiny = banBtn.dataset.banShiny === '1';
         if (!Number.isSafeInteger(id) || id <= 0) return;
-        const list = [...(state.excludeByFight[fightKey] || [])];
-        const i = list.indexOf(id);
+        const list = excludeFor(fightKey);
+        const i = list.findIndex((x) => x.id === id && !!x.shiny === shiny);
         if (i >= 0) list.splice(i, 1);
-        else if (list.length < 64) list.push(id);
-        state.excludeByFight[fightKey] = list;
+        else if (list.length < 64) list.push({ id, shiny });
+        state.excludeByFight[fightKey] = PCWR.wasmAdapter
+          ? PCWR.wasmAdapter.normalizeExclude(list)
+          : list;
         render();
         return;
       }
@@ -1019,7 +1026,7 @@
       return;
     }
     if (act === 'stop') {
-      PCWR.sim.stop();
+      PCWR.wasmHost.stop();
       return;
     }
     if (t.dataset.recalc) {
@@ -1049,7 +1056,7 @@
 
   async function runCalc(key, findBest, force = false) {
     const fight = PCWR.fights.findFight(key);
-    if (!fight || PCWR.sim.busy()) return;
+    if (!fight || PCWR.wasmHost.busy()) return;
     ensureCacheHydrated();
     const kind = findBest ? 'best' : 'chance';
     const fp = PCWR.cache?.fingerprint?.(kind, fight) || '';
@@ -1077,8 +1084,8 @@
     };
     try {
       const res = findBest
-        ? await PCWR.sim.search(fight, { onProgress })
-        : await PCWR.sim.chanceOnly(fight, { onProgress });
+        ? await PCWR.wasmHost.search(fight, { onProgress })
+        : await PCWR.wasmHost.chanceOnly(fight, { onProgress });
       state.results[key] = {
         ...res,
         ...(prevTarget ? { target: prevTarget } : {}),
@@ -1135,7 +1142,7 @@
   }
 
   async function runTrain(force = false) {
-    if (PCWR.sim.busy()) return;
+    if (PCWR.wasmHost.busy()) return;
     ensureCacheHydrated();
     try {
       state.trainParty = PCWR.train.readParty();
@@ -1211,7 +1218,7 @@
 
   async function runTarget(key, force = false) {
     const fight = PCWR.fights.findFight(key);
-    if (!fight || PCWR.sim.busy()) return;
+    if (!fight || PCWR.wasmHost.busy()) return;
     ensureCacheHydrated();
     const fp = PCWR.cache?.fingerprint?.('target', fight) || '';
     if (!force && PCWR.cache) {
@@ -1236,7 +1243,7 @@
       updateProgressRow();
     };
     try {
-      const target = await PCWR.target.searchTarget(fight, { onProgress });
+      const target = await PCWR.wasmHost.searchTarget(fight, { onProgress });
       state.results[key] = { ...prev, target };
       state.panes[key] = 'target';
       const lanes = target?.lanes || [];
@@ -1266,27 +1273,30 @@
     }
   }
 
-  function excludeIdsFor(key) {
-    const list = state.excludeByFight[key];
-    if (Array.isArray(list)) return list;
-    const fromResult = state.results[key]?.recommend?.excludeIds;
-    return Array.isArray(fromResult) ? [...fromResult] : [];
+  function excludeFor(key) {
+    const raw =
+      state.excludeByFight[key] ??
+      state.results[key]?.recommend?.exclude ??
+      state.results[key]?.recommend?.excludeIds ??
+      [];
+    return PCWR.wasmAdapter ? PCWR.wasmAdapter.normalizeExclude(raw) : [];
   }
 
   async function runRecommend(key, force = false) {
     const fight = PCWR.fights.findFight(key);
-    if (!fight || PCWR.sim.busy()) return;
+    if (!fight || PCWR.wasmHost.busy()) return;
     ensureCacheHydrated();
-    const excludeIds = excludeIdsFor(key);
-    state.excludeByFight[key] = [...excludeIds];
+    const exclude = excludeFor(key);
+    state.excludeByFight[key] = [...exclude];
     const fp =
-      PCWR.cache?.fingerprint?.('recommend', fight, { excludeIds }) || '';
+      PCWR.cache?.fingerprint?.('recommend', fight, { exclude }) || '';
     if (!force && PCWR.cache) {
       const hit = PCWR.cache.get(key, 'recommend');
       if (hit && hit.fp === fp) {
         applyCachedPayload(key, 'recommend', hit);
-        if (hit.payload?.excludeIds) {
-          state.excludeByFight[key] = [...hit.payload.excludeIds];
+        const cachedEx = hit.payload?.exclude || hit.payload?.excludeIds;
+        if (cachedEx) {
+          state.excludeByFight[key] = PCWR.wasmAdapter.normalizeExclude(cachedEx);
         }
         render();
         return;
@@ -1306,18 +1316,18 @@
       updateProgressRow();
     };
     try {
-      const recommend = await PCWR.recommend.searchRecommend(fight, {
+      const recommend = await PCWR.wasmHost.searchRecommend(fight, {
         onProgress,
-        excludeIds,
+        exclude,
       });
       state.results[key] = { ...prev, recommend };
       state.panes[key] = 'recommend';
-      if (recommend?.excludeIds) {
-        state.excludeByFight[key] = [...recommend.excludeIds];
+      if (recommend?.exclude) {
+        state.excludeByFight[key] = [...recommend.exclude];
       }
       const liveFp =
         PCWR.cache?.fingerprint?.('recommend', fight, {
-          excludeIds: recommend?.excludeIds || excludeIds,
+          exclude: recommend?.exclude || exclude,
         }) || fp;
       PCWR.cache?.set?.(key, 'recommend', liveFp, recommend);
       setCacheMeta(key, 'recommend', liveFp, Date.now());
@@ -1332,7 +1342,8 @@
             failed: true,
             key: fight.key,
             error: String(err?.message || err),
-            excludeIds,
+            exclude,
+            excludeIds: exclude.map((x) => x.id),
           },
         };
       }
@@ -1633,14 +1644,15 @@
 
   function recommendBanBarHtml(fight, busy) {
     const key = fight.key;
-    const bans = excludeIdsFor(key);
+    const bans = excludeFor(key);
     if (!bans.length) return '';
     const names = bans
-      .map((id) => {
+      .map((item) => {
         const mon = Object.values(state.results[key]?.recommend?.byUid || {}).find(
-          (m) => m && Math.floor(+m.id) === id,
+          (m) => m && Math.floor(+m.id) === item.id && !!m.shiny === !!item.shiny,
         );
-        return mon?.name || PCWR.bridge.monName?.(id) || `#${id}`;
+        const baseName = mon?.name || PCWR.bridge.monName?.(item.id) || `#${item.id}`;
+        return item.shiny ? `异色 ${baseName}` : baseName;
       })
       .join('、');
     return (
@@ -1659,19 +1671,22 @@
   function recommendMonsHtml(rec, fight, busy) {
     const size = PCWR.team.teamSize(fight);
     const uids = rec.team?.uids || [];
-    const bans = new Set(excludeIdsFor(fight.key));
+    const bans = new Set(
+      excludeFor(fight.key).map((b) => PCWR.wasmAdapter.excludeKey(b.id, b.shiny)),
+    );
     const cells = [];
     for (let i = 0; i < size; i++) {
       const u = uids[i];
       if (!u) continue;
       const m = rec.byUid?.[u];
       if (!m) continue;
-      const banned = bans.has(Math.floor(+m.id));
+      const banned = bans.has(PCWR.wasmAdapter.excludeKey(m.id, !!m.shiny));
       const rankNote = m.rankLabel ? ` · 等阶 ${m.rankLabel}` : '';
-      const tip = `${m.name}${m.mega ? ' · Mega' : ''}${m.need ? ' · 缺' : ''}${rankNote} · Lv.${m.level}`;
+      const tip = `${m.name}${m.mega ? ' · Mega' : ''}${m.shiny ? ' · 异色' : ''}${m.need ? ' · 缺' : ''}${rankNote} · Lv.${m.level}`;
       const cls = [
         'pcwr-mon',
         m.mega ? 'mega' : '',
+        m.shiny ? 'shiny' : '',
         m.need ? 'need' : '',
         m.rank ? 'ranked' : '',
         banned ? 'banned' : '',
@@ -1684,6 +1699,7 @@
           `<img src="${esc(m.sprite)}" alt="" loading="lazy" />` +
           (m.need ? `<span class="tag need">缺</span>` : '') +
           (m.mega && !m.need ? `<span class="tag mega">M</span>` : '') +
+          (m.shiny && !m.need && !m.mega ? `<span class="tag shiny">☆</span>` : '') +
           (m.rankLabel
             ? `<span class="tag rank">${esc(m.rankLabel)}</span>`
             : '') +
@@ -1692,8 +1708,8 @@
           `</span>` +
           `<button type="button" class="pcwr-ban${banned ? ' on' : ''}" data-ban-id="${esc(
             String(m.id),
-          )}" data-ban-key="${esc(fight.key)}" title="${
-            banned ? '从禁用名单移除' : '加入禁用名单（不自动重跑）'
+          )}" data-ban-shiny="${m.shiny ? '1' : '0'}" data-ban-key="${esc(fight.key)}" title="${
+            banned ? '从禁用名单移除' : '加入精确变体禁用名单（不自动重跑）'
           }" ${busy ? 'disabled' : ''}>${banned ? '已禁' : '禁用'}</button>` +
           `</span>`,
       );
@@ -1959,7 +1975,7 @@
   }
 
   function actionsHtml(fight) {
-    const busy = PCWR.sim.busy();
+    const busy = PCWR.wasmHost.busy();
     const thisBusy = state.progress?.key === fight.key;
     const shield = fight.kind === 'wb' && fight.st?.phase === 'shield';
     const candy = fight.kind === 'candy';
@@ -2259,7 +2275,7 @@
         )}</div>`;
       }
     }
-    const busyBtn = PCWR.sim.busy();
+    const busyBtn = PCWR.wasmHost.busy();
     const hasCached =
       !!state.trainCacheMeta?.at && res && !res.failed && !res.none;
     const actions = `<div class="pcwr-actions pcwr-actions-top pcwr-train-actions">
