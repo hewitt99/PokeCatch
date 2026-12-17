@@ -11,6 +11,13 @@ import { cpus } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseBoxDocument } from './box.mjs';
+import {
+  isSubstituteSupported,
+  parseRankRange,
+  validateSubstitute,
+  buildSubstituteTeams,
+  summarizeSubstitute,
+} from './substitute.mjs';
 
 const rootDir = new URL('../../', import.meta.url);
 const wasmJsPath = fileURLToPath(new URL('offline/wasm/pokecatch_wasm.js', rootDir));
@@ -176,6 +183,71 @@ function resolveXpFight(gd, fightKey, snap) {
   return { entry: existing, spec: null };
 }
 
+function parseInlineSubMon(gd, tok, idx, levelMode) {
+  const maxLv = gd.config?.MAX_LEVEL || 100;
+  // Support `#306-M@100:0:shiny`, `73061@100:0`, `#306:shiny`, `306`
+  const parts = String(tok || '').trim().split(':');
+  const head = parts[0] || '';
+  const at = head.split('@');
+  const codeOrId = at[0].trim();
+  const lvRaw = at[1] != null && at[1] !== '' ? Number(at[1]) : null;
+  let id = /^\d+$/.test(codeOrId) ? Number(codeOrId) : resolveSpeciesId(gd, codeOrId);
+  if (!id && /^#\d+$/.test(codeOrId)) id = Number(codeOrId.slice(1));
+  check(id && gd._pokeById.has(id), `无效的宝可梦规格：${tok}`);
+  let rank = 0;
+  let shiny = false;
+  for (const p of parts.slice(1)) {
+    const low = p.trim().toLowerCase();
+    if (!low) continue;
+    if (['shiny', 's', 'true', '1', '异色'].includes(low)) shiny = true;
+    else if (/^r?\d+$/.test(low)) rank = Number(low.replace(/^r/, ''));
+    else check(false, `无效的宝可梦修饰符：${tok}`);
+  }
+  const lv = levelMode === 'max' ? maxLv : (lvRaw ?? maxLv);
+  return { uid: `cli${idx + 1}`, id, level: lv, xp: 0, rank, shiny, taste: null, ban: [], away: false };
+}
+
+function resolveSubstituteTeam(doc, gd, tokens, levelMode) {
+  const maxLv = gd.config?.MAX_LEVEL || 100;
+  const byUid = doc ? new Map(doc.rows.map((r) => [r.uid, r])) : new Map();
+  const byLine = doc ? new Map(doc.rows.map((r) => [String(r.line), r])) : new Map();
+  const byCode = new Map();
+  if (doc) {
+    for (const r of doc.rows) {
+      if (!byCode.has(r.code)) byCode.set(r.code, []);
+      byCode.get(r.code).push(r);
+    }
+  }
+  return tokens.map((tok, i) => {
+    const row = byUid.get(tok) || byLine.get(tok) || (byCode.get(tok)?.length === 1 ? byCode.get(tok)[0] : null);
+    if (row) {
+      return {
+        uid: row.uid,
+        id: row.id,
+        level: levelMode === 'max' ? maxLv : row.level,
+        xp: 0,
+        rank: row.rank || 0,
+        shiny: !!row.shiny,
+        taste: null,
+        ban: [],
+        away: false,
+      };
+    }
+    return parseInlineSubMon(gd, tok, i, levelMode);
+  });
+}
+
+function resolveReplacementSpec(doc, gd, raw) {
+  const tok = String(raw || '').trim();
+  check(tok, '缺少 --with 替换精灵规格');
+  if (doc) {
+    const row = doc.rows.find((r) => r.uid === tok || String(r.line) === tok);
+    if (row) return { id: row.id, shiny: !!row.shiny, level: row.level };
+  }
+  const parsed = parseInlineSubMon(gd, tok, 0, 'real');
+  return { id: parsed.id, shiny: parsed.shiny, level: parsed.level };
+}
+
 function resolveTeamSelection(doc, tokens) {
   const byUid = new Map(doc.rows.map((r) => [r.uid, r]));
   const byLine = new Map(doc.rows.map((r) => [String(r.line), r]));
@@ -285,6 +357,13 @@ function buildFightSpec(entry, snap, whenMs, shinyBonuses) {
     spec.candy_start = s.start || 1;
     spec.candy_dex_max = s.dexMax || 493;
     spec.candy_max_floor = s.maxFloor || 300;
+  } else if (entry.kind === 'underground') {
+    spec.under_theme = s.theme || entry.theme || 'volcanic';
+    spec.under_start = s.start || 150;
+    spec.under_best = s.best || 179;
+    spec.under_dex_max = s.dexMax || 493;
+    spec.under_max_floor = s.maxFloor || 300;
+    spec.under_force_max_level = true;
   } else if (entry.kind === 'wb') {
     if (s.n != null && s.day) spec.key = `wb:${s.n}:${s.day}`;
     if (s.boost != null) spec.wb_boost = Number(s.boost);
@@ -474,9 +553,24 @@ export function createWasmService({ poolSize } = {}) {
 
     check(input.fight, '缺少 --fight 场次键');
     const teamTokens = parseTeamTokens(input.team);
-    const mode = input.mode || (teamTokens.length ? 'manual' : 'search');
+    const isUnderMulti =
+      input.fight === 'underground:multi' ||
+      input.mode === 'multi' ||
+      input.mode === 'underground-multi';
+    const teamTokensMode = input.mode === 'sub' ? 'substitute' : (input.mode || (teamTokens.length ? 'manual' : 'search'));
+    const mode = isUnderMulti ? 'multi' : teamTokensMode;
     const xpResolved = mode === 'xp' ? resolveXpFight(gd, input.fight, input.snapshot) : null;
-    const entry = xpResolved ? xpResolved.entry : gd._fightByKey.get(input.fight);
+    let entry = xpResolved ? xpResolved.entry : gd._fightByKey.get(input.fight);
+    if (!entry && isUnderMulti) {
+      entry =
+        (gd.fights || []).find((f) => f.kind === 'underground') || {
+          key: 'underground:multi',
+          kind: 'underground',
+          theme: 'flooded',
+          title: '地下通道 · 多通道配队',
+          template: { theme: 'flooded', start: 150, best: 179, dexMax: 493 },
+        };
+    }
     check(entry, `未知场次：${input.fight}`);
 
     const whenMs = input.when ? Date.parse(input.when) : Date.now();
@@ -499,7 +593,7 @@ export function createWasmService({ poolSize } = {}) {
         ? 'parity'
         : 'fast';
 
-    // Parse BOX if provided (optional for `recommend` and `xp` modes)
+    // Parse BOX if provided (optional for `recommend`, `xp`, and `substitute` with inline team)
     let doc = null;
     const shinyBonuses = {};
     const awaySet = new Set(snap?.away || []);
@@ -510,7 +604,7 @@ export function createWasmService({ poolSize } = {}) {
         const rk = REGION_ZH.get(b.region);
         if (rk) shinyBonuses[rk] = b.bonus;
       }
-    } else if (mode !== 'recommend' && mode !== 'xp') {
+    } else if (mode !== 'recommend' && mode !== 'xp' && mode !== 'substitute') {
       throw new Error(`模式 ${mode} 需要提供 --box 文件`);
     }
 
@@ -538,11 +632,14 @@ export function createWasmService({ poolSize } = {}) {
     };
 
     const boxEntries = doc ? doc.rows.map(toPoolEntry) : [];
-    const selectedTeam = doc && teamTokens.length
-      ? resolveTeamSelection(doc, teamTokens).map(toPoolEntry)
-      : mode === 'xp' && teamTokens.length
-        ? parseInlineXpTeam(gd, teamTokens, levelMode)
-        : [];
+    const selectedTeam =
+      mode === 'substitute'
+        ? resolveSubstituteTeam(doc, gd, teamTokens, levelMode)
+        : doc && teamTokens.length
+          ? resolveTeamSelection(doc, teamTokens).map(toPoolEntry)
+          : mode === 'xp' && teamTokens.length
+            ? parseInlineXpTeam(gd, teamTokens, levelMode)
+            : [];
 
     const out = {
       version,
@@ -616,6 +713,22 @@ export function createWasmService({ poolSize } = {}) {
           n: res.runs,
           team: formatTeamRow(gd, selectedTeam, {}).team,
         };
+      } else if (fight.kind === 'underground') {
+        const depthRuns = tier === 'deep' ? 80 : 40;
+        const seeds = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
+        const res = await pool.call(
+          { op: 'underground_trials', fight, team: selectedTeam, seeds },
+          signal,
+        );
+        out.now = {
+          depth: +res.mean_floor.toFixed(1),
+          median: res.p50,
+          reach: { 150: res.reach_150, 200: res.reach_200 },
+          geodeLegend: res.geode_legend,
+          geodeSupreme: res.geode_supreme,
+          n: res.runs,
+          team: formatTeamRow(gd, selectedTeam, {}).team,
+        };
       } else {
         onProgress?.({ label: `WASM 手选试跑 (${runsCount} 局)`, runs: 0, total: runsCount });
         const stats = await runTrialsParallel(selectedTeam, 1000, runsCount, 'WASM 手选试跑');
@@ -627,18 +740,71 @@ export function createWasmService({ poolSize } = {}) {
         }
       }
     } else if (mode === 'recommend') {
-      onProgress?.({ label: `WASM 推荐阵容 (${tier})`, runs: 0, total: 1 });
-      const res = await pool.call(
-        { op: 'search_recommend', fight, tier, exclude_ids: excludeIds },
-        signal,
-      );
       out.excludeIds = excludeIds;
-      out.recommend = formatTeamRow(gd, res.team, res.stats, {
-        rank: res.rank,
-        stable: res.stable,
-        ladder: res.ladder,
-        trials: res.trials,
-      });
+      if (fight.kind === 'underground' || fight.kind === 'candy') {
+        const depthRuns = tier === 'deep' ? 80 : 40;
+        const teamSize =
+          fight.kind === 'underground'
+            ? gd.config?.UNDERGROUND?.TEAM || 3
+            : gd.config?.CANDY_RUN?.TEAM || 6;
+        onProgress?.({
+          label: `WASM 构建${fight.kind === 'underground' ? '地下通道' : '糖果工厂'}候选池…`,
+          runs: 0,
+          total: depthRuns + 40,
+        });
+        const poolResp = await pool.call(
+          { op: 'recommend_pool', fight, rank: 5, exclude_ids: excludeIds, limit: 48 },
+          signal,
+        );
+        const bestTeam = (poolResp.seeds?.[0] || poolResp.pool || []).slice(0, teamSize);
+        check(bestTeam.length > 0, '推荐池为空，请检查禁用名单或场次配置');
+        const seeds = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
+        const op = fight.kind === 'underground' ? 'underground_trials' : 'candy_trials';
+        onProgress?.({
+          label: `WASM ${fight.kind === 'underground' ? '地下通道' : '糖果工厂'}深度模拟 (${depthRuns})`,
+          runs: 0,
+          total: depthRuns,
+        });
+        const res = await pool.call(
+          { op, fight, team: bestTeam.map((e) => e.mon || e), seeds },
+          signal,
+        );
+        if (fight.kind === 'underground') {
+          out.recommend = {
+            depth: +Number(res.mean_floor || 0).toFixed(1),
+            median: res.p50 || 0,
+            reach: { 150: res.reach_150, 200: res.reach_200 },
+            geodeLegend: res.geode_legend,
+            geodeSupreme: res.geode_supreme,
+            n: res.runs || 0,
+            team: formatTeamRow(gd, bestTeam, {}).team,
+            rank: 5,
+            stable: false,
+          };
+        } else {
+          out.recommend = {
+            depth: +Number(res.mean_floor || 0).toFixed(1),
+            median: res.p50 || 0,
+            reach: { 10: res.reach_10, 20: res.reach_20, 40: res.reach_40 },
+            n: res.runs || 0,
+            team: formatTeamRow(gd, bestTeam, {}).team,
+            rank: 5,
+            stable: false,
+          };
+        }
+      } else {
+        onProgress?.({ label: `WASM 推荐阵容 (${tier})`, runs: 0, total: 1 });
+        const res = await pool.call(
+          { op: 'search_recommend', fight, tier, exclude_ids: excludeIds },
+          signal,
+        );
+        out.recommend = formatTeamRow(gd, res.team, res.stats, {
+          rank: res.rank,
+          stable: res.stable,
+          ladder: res.ladder,
+          trials: res.trials,
+        });
+      }
     } else if (mode === 'search') {
       onProgress?.({ label: `WASM 盒内推导 (${tier})`, runs: 0, total: 1 });
       const res = await pool.call(
@@ -682,6 +848,28 @@ export function createWasmService({ poolSize } = {}) {
           n: c.runs,
           team: formatTeamRow(gd, res.available?.team || [], {}).team,
         };
+      } else if (res.under_depth) {
+        const u = res.under_depth;
+        out.available = {
+          depth: +u.mean_floor.toFixed(1),
+          median: u.p50,
+          reach: { 150: u.reach_150, 200: u.reach_200 },
+          geodeLegend: u.geode_legend,
+          geodeSupreme: u.geode_supreme,
+          n: u.runs,
+          team: formatTeamRow(gd, res.available?.team || [], {}).team,
+        };
+        out.rankTips = (res.under_rank_tips || []).map((t) => ({
+          uid: t.uid,
+          id: t.id,
+          name: gd._pokeById.get(t.id)?.name || `#${t.id}`,
+          fromRank: t.from_rank,
+          toRank: t.to_rank,
+          meanFloor: +Number(t.mean_floor || 0).toFixed(1),
+          deltaFloor: +Number(t.delta_floor || 0).toFixed(1),
+          geodeLegend: +Number(t.geode_legend || 0).toFixed(2),
+          geodeSupreme: +Number(t.geode_supreme || 0).toFixed(3),
+        }));
       } else {
         if (res.now) out.now = formatTeamRow(gd, res.now.team, res.now.stats, { trials: res.now.trials });
         if (res.available) {
@@ -693,7 +881,55 @@ export function createWasmService({ poolSize } = {}) {
           out.owned = formatTeamRow(gd, res.owned.team, res.owned.stats, { trials: res.owned.trials });
         }
       }
+    } else if (mode === 'multi') {
+      const themeRaw = input.themes;
+      let themes = [];
+      if (Array.isArray(themeRaw)) themes = themeRaw.map(String);
+      else if (typeof themeRaw === 'string' && themeRaw.trim()) {
+        themes = themeRaw.split(/[,+\s]+/).map((s) => s.trim()).filter(Boolean);
+      }
+      if (!themes.length) {
+        themes = (gd.config?.UNDERGROUND?.THEMES || []).map((t) => t.key).slice(0, 4);
+      }
+      themes = [...new Set(themes)].slice(0, 4);
+      check(themes.length > 0, '多通道配队需要 --themes 或 game_data 中的 UNDERGROUND.THEMES');
+      check(boxEntries.length > 0, '多通道配队需要导入 BOX');
+      warnings.push('离线未核实当日已用 / 外出，回游戏前请自行排除');
+      onProgress?.({ label: `WASM 多通道配队 (${themes.join(',')})`, runs: 0, total: 1 });
+      const res = await pool.call(
+        {
+          op: 'search_under_multi',
+          fight,
+          themes,
+          box_mons: boxEntries,
+          tier,
+          force_max_level: levelMode === 'max',
+        },
+        signal,
+      );
+      out.fight = 'underground:multi';
+      out.title = '地下通道 · 多通道配队';
+      out.mode = 'underground-multi';
+      out.themes = themes;
+      out.plans = (res.plans || []).map((p) => ({
+        theme: p.theme,
+        depth: +Number(p.mean_floor || 0).toFixed(1),
+        median: p.p50 || 0,
+        reach: { 150: p.reach_150, 200: p.reach_200 },
+        geodeLegend: +Number(p.geode_legend || 0).toFixed(2),
+        geodeSupreme: +Number(p.geode_supreme || 0).toFixed(3),
+        n: p.n || 0,
+        team: formatTeamRow(gd, p.team || [], {}).team,
+      }));
+      out.skipped = res.skipped || [];
+      out.totalGeodeLegend = +Number(res.total_geode_legend || 0).toFixed(2);
+      out.totalGeodeSupreme = +Number(res.total_geode_supreme || 0).toFixed(3);
+      out.totalRuns = res.total_runs || 0;
     } else if (mode === 'target') {
+      check(
+        fight.kind !== 'underground' && fight.kind !== 'candy',
+        '地下通道 / 糖果工厂不设胜率目标，请改用 --mode search 或 recommend',
+      );
       onProgress?.({ label: `WASM 目标四档 (${tier})`, runs: 0, total: 1 });
       const res = await pool.call(
         { op: 'search_target', fight, box_mons: boxEntries, tier },
@@ -707,6 +943,61 @@ export function createWasmService({ poolSize } = {}) {
           trials: l.trials,
         }),
       );
+    } else if (mode === 'substitute') {
+      check(isSubstituteSupported(entry), `场次 ${entry.key}（非胜率口径）暂不支持单槽位平替`);
+      check(selectedTeam.length > 0, '平替模式需要通过 --team 指定基准队伍');
+      const slotNum = Number(input.slot);
+      check(
+        Number.isInteger(slotNum) && slotNum >= 1 && slotNum <= selectedTeam.length,
+        `--slot 须为 1–${selectedTeam.length} 的整数`,
+      );
+      const slotIdx = slotNum - 1;
+      const replacement = resolveReplacementSpec(doc, gd, input.with);
+      const valid = validateSubstitute(entry, selectedTeam, slotIdx, replacement.id, gd);
+      check(valid.ok, valid.reason);
+      const ranks = parseRankRange(input.ranks, gd.config?.UNDERGROUND?.RANK_MAX || 5);
+      const runsCount = tier === 'deep' ? 1000 : tier === 'parity' ? 60 : 200;
+      const { baselineTeam, variants } = buildSubstituteTeams(
+        selectedTeam,
+        slotIdx,
+        replacement,
+        ranks,
+        { levelMode, maxLv: gd.config?.MAX_LEVEL || 100 },
+      );
+      const allTeams = [baselineTeam, ...variants.map((v) => v.team)];
+      let done = 0;
+      onProgress?.({ label: `WASM 平替试算 (${runsCount} 局 × ${allTeams.length})`, runs: 0, total: allTeams.length * runsCount });
+      const statsList = await Promise.all(
+        allTeams.map(async (team) => {
+          const r = await pool.call(
+            { op: 'score_teams', fight, teams: [team], seed_start: 1000, count: runsCount },
+            signal,
+          );
+          done += 1;
+          onProgress?.({ label: `WASM 平替试算`, runs: done * runsCount, total: allTeams.length * runsCount });
+          return Array.isArray(r) ? r[0] : r;
+        }),
+      );
+      const [baseStats, ...rankStats] = statsList;
+      const summary = summarizeSubstitute({
+        entry,
+        baseTeam: selectedTeam,
+        slotIdx,
+        replacement,
+        baseStats,
+        rankStats,
+        ranks,
+        boxRows: doc ? doc.rows : [],
+        shinyBonuses,
+        gameData: gd,
+      });
+      Object.assign(out, {
+        mode: 'substitute',
+        runs: runsCount,
+        seedStart: 1000,
+        ...summary,
+        substitute: { ...summary, runs: runsCount, seedStart: 1000 },
+      });
     } else if (mode === 'xp') {
       check(selectedTeam.length > 0, '练级 xp 模式需要通过 --team 指定队员（例如 150@100,25@12:1 或配合 --box）');
       const seeds = parseXpSeeds(input.seeds);

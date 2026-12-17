@@ -23,6 +23,7 @@
     { id: 'open', label: '开放中' },
     { id: 'done', label: '已捕获' },
     { id: 'candy', label: '糖果' },
+    { id: 'underground', label: '地下' },
     { id: 'wb', label: '世界首领' },
     { id: 'raid', label: '团体战' },
     { id: 'legmega', label: '传说超级团体战' },
@@ -564,6 +565,7 @@
     if (id === 'open') return isEventOpen(f);
     if (id === 'done') return f.kind === 'raid' && !!f.done;
     if (id === 'candy') return f.kind === 'candy';
+    if (id === 'underground') return f.kind === 'underground';
     if (id === 'wb') return f.kind === 'wb';
     if (id === 'raid') return f.kind === 'raid';
     if (id === 'legmega') return f.kind === 'legmega';
@@ -1455,6 +1457,24 @@
     return `<div class="pcwr-row"><span class="pcwr-label">同伴</span><span>${bits}</span></div>`;
   }
 
+  function rankTipsHtml(tips) {
+    if (!tips?.length) return '';
+    const lines = tips
+      .slice(0, 5)
+      .map((t) => {
+        const name = esc(t.name || `#${t.id}`);
+        const dF = t.deltaFloor ?? t.delta_floor ?? 0;
+        const leg = t.geodeLegend ?? t.geode_legend ?? '—';
+        const sup = t.geodeSupreme ?? t.geode_supreme ?? '—';
+        return `<div class="pcwr-row"><span class="pcwr-label">升等阶</span><span class="pcwr-label">${name} R${t.fromRank ?? t.from_rank}→R${t.toRank ?? t.to_rank} · ΔF${dF} · 传说晶洞 ${leg} / 至尊 ${sup}</span></div>`;
+      })
+      .join('');
+    return (
+      `<div class="pcwr-row"><span class="pcwr-label">练度建议</span><span class="pcwr-label">假想升一阶（传说宝石需自备）</span></div>` +
+      lines
+    );
+  }
+
   function depthHtml(label, row) {
     if (!row || row.meanFloor == null) return '';
     const reach = row.reach || {};
@@ -1463,13 +1483,18 @@
       .sort((a, b) => a - b)
       .map((k) => `${k}层 ${reach[k]}%`)
       .join(' · ');
+    const geode =
+      row.geodeLegend != null || row.geodeSupreme != null
+        ? `<div class="pcwr-row"><span class="pcwr-label">晶洞期望</span><span class="pcwr-label">传说 ${row.geodeLegend ?? '—'} · 至尊 ${row.geodeSupreme ?? '—'}</span></div>`
+        : '';
     return (
       `<div class="pcwr-row"><span class="pcwr-label">${label}</span>` +
       `<span class="pcwr-pct">期望 ${row.meanFloor}</span>` +
       ` <span class="pcwr-label">层 · 中位 ${row.p50 ?? '—'} · ${row.n || 0} 跑</span></div>` +
       (bits
         ? `<div class="pcwr-row"><span class="pcwr-label">到达率</span><span class="pcwr-label">${esc(bits)}</span></div>`
-        : '')
+        : '') +
+      geode
     );
   }
 
@@ -1810,6 +1835,7 @@
     if (kind === 'avail') {
       const row = res?.available || res?.best;
       if (!row) return `<div class="pcwr-row">尚未找阵容</div>`;
+      const tips = fight.kind === 'underground' ? rankTipsHtml(res?.rankTips) : '';
       if (res.sameAvail || res.same) {
         const zero = row.n > 0 && !row.wins;
         const prog =
@@ -1824,13 +1850,15 @@
             : '') +
           `</div>` +
           monsHtml(row.held || row.uids, fight, { best: true }) +
-          alliesHtml(row, fight, res)
+          alliesHtml(row, fight, res) +
+          tips
         );
       }
       return (
         scoreHtml('可用最优', row) +
         monsHtml(row.uids, fight, { best: true }) +
-        alliesHtml(row, fight, res)
+        alliesHtml(row, fight, res) +
+        tips
       );
     }
     if (kind === 'owned') {
@@ -1979,18 +2007,19 @@
     const thisBusy = state.progress?.key === fight.key;
     const shield = fight.kind === 'wb' && fight.st?.phase === 'shield';
     const candy = fight.kind === 'candy';
+    const under = fight.kind === 'underground';
     // Short labels: 胜率/找阵容(盒内)/推荐 (depth/dmg variants stay parallel).
-    const bestLabel = shield ? '更高伤' : '找阵容';
-    const calcLabel = shield ? '伤害' : candy ? '深度' : '胜率';
+    const bestLabel = shield ? '更高伤' : under ? '阵容/练度' : '找阵容';
+    const calcLabel = shield ? '伤害' : candy || under ? '深度' : '胜率';
     const legmega = fight.kind === 'legmega';
-    const locked = !!(fight.locked || ((candy || legmega) && fight.off));
-    const wantTarget = !candy && !shield;
+    const locked = !!(fight.locked || ((candy || legmega || under) && fight.off));
+    const wantTarget = !candy && !shield && !under;
     const meta = state.cacheMeta[fight.key] || {};
     const recalc = [];
     if (meta.chance) {
       recalc.push(
         `<button type="button" class="ghost" data-recalc="chance::${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${
-          candy ? '重深度' : shield ? '重伤害' : '重胜率'
+          candy || under ? '重深度' : shield ? '重伤害' : '重胜率'
         }</button>`,
       );
     }
@@ -2303,7 +2332,7 @@
       text = '尚未读到游戏 BUILD，请刷新页面。';
       bad = true;
     } else if (!build.match) {
-      text = `游戏已更新（${build.actual}），扩展按 ${build.expected} 适配。胜率与预测仍可算，但可能偏离实况。`;
+      text = `游戏已更新（${build.actual}），扩展数据按 ${build.expected}。战斗/练级/预测照常可用，公式若有变动才可能偏离；可择机 npm run wasm:data && npm run ext:wasm。`;
     }
     wrap.hidden = !text;
     if (!text) {

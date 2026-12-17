@@ -5,7 +5,8 @@
  * Security / boundary invariants:
  * - Only runs on https://pokecatch-online.app/* (manifest match).
  * - Never touches Game.S (not accessible from ISOLATED world).
- * - Enforces strict BUILD gate before executing combat / training RPCs.
+ * - Hard-blocks combat/training only when extension data is missing or out of
+ *   sync with EXPECTED; page BUILD drift is warn-only (log + UI tip).
  */
 (function () {
   'use strict';
@@ -51,6 +52,22 @@
       this.pending = new Map();
       this.queue = [];
       this.ring = [];
+      // Content-script Workers cannot load chrome-extension:// URLs directly
+      // (page origin blocks them). Cache a blob: URL of the worker source.
+      this.workerBlobUrl = null;
+    }
+
+    async _workerBlobUrl() {
+      if (this.workerBlobUrl) return this.workerBlobUrl;
+      const res = await fetch(this.workerUrl);
+      if (!res.ok) {
+        throw new Error(`加载 wasm-worker.js 失败（HTTP ${res.status}）`);
+      }
+      const src = await res.text();
+      this.workerBlobUrl = URL.createObjectURL(
+        new Blob([src], { type: 'text/javascript' }),
+      );
+      return this.workerBlobUrl;
     }
 
     pushLog(entry) {
@@ -107,9 +124,12 @@
       });
     }
 
-    _spawnOne() {
+    async _spawnOne() {
+      const blobUrl = await this._workerBlobUrl();
       return new Promise((resolve, reject) => {
-        const w = new Worker(this.workerUrl, { type: 'module' });
+        // Must use blob: URL — chrome-extension:// Workers are blocked from the
+        // page origin even when constructed inside an ISOLATED content script.
+        const w = new Worker(blobUrl, { type: 'module' });
         const slot = { worker: w, busy: false, currentId: null };
         const onInit = (ev) => {
           const msg = ev.data;
@@ -179,6 +199,10 @@
       }
     }
 
+    /**
+     * Hard fail only when extension data itself is unusable.
+     * Page BUILD missing/mismatch → warn (ok:true + warning); combat still runs.
+     */
     checkBuildGate(pageBuild, op) {
       if (DIAGNOSTIC_OPS.has(op)) return { ok: true };
       const expected = EXPECTED_BUILD;
@@ -196,14 +220,14 @@
       }
       if (!pageBuild) {
         return {
-          ok: false,
-          reason: '尚未读到游戏 BUILD，请硬刷新游戏页后再计算战斗/练级（预测功能不受影响）',
+          ok: true,
+          warning: '尚未读到游戏 BUILD；战斗/练级仍可用，刷新后可消除提示',
         };
       }
       if (String(pageBuild) !== this.dataBuild) {
         return {
-          ok: false,
-          reason: `游戏版本已变更（页面 ${pageBuild} ≠ 引擎数据 ${this.dataBuild}），已禁用战斗/练级推演，请更新本地客户端并重跑 npm run wasm:data && npm run ext:wasm（预测仍可用）`,
+          ok: true,
+          warning: `游戏页面 BUILD(${pageBuild}) ≠ 引擎数据(${this.dataBuild})；战斗/练级照常，结果可能偶发偏离，可择机 npm run wasm:data && npm run ext:wasm`,
         };
       }
       return { ok: true };
@@ -224,6 +248,16 @@
         });
         throw new Error(gate.reason);
       }
+      if (gate.warning) {
+        this.pushLog({
+          op,
+          fightKey: req?.fight?.key || null,
+          build: this.dataBuild,
+          pageBuild: pageBuild || null,
+          status: 'warn',
+          error: gate.warning,
+        });
+      }
 
       const id = this.nextId++;
       const gen = this.gen;
@@ -239,10 +273,12 @@
           fightKey: req?.fight?.key || null,
           tier: req?.tier || null,
           build: this.dataBuild,
+          pageBuild: pageBuild || null,
           workerCount: this.workers.length,
           totalRuns: data?.total_runs ?? data?.total ?? data?.runs ?? data?.trials?.length ?? null,
           elapsedMs: Math.round(performance.now() - t0),
-          status: 'ok',
+          status: gate.warning ? 'ok-warn' : 'ok',
+          error: gate.warning || undefined,
         });
         return data;
       } catch (err) {
@@ -319,6 +355,7 @@
         pageBuild: pageBuild || null,
         gateOk: gate.ok,
         gateReason: gate.ok ? null : gate.reason,
+        gateWarning: gate.warning || null,
         initMs: this.initMs,
         initInfo: this.initInfo,
         meta: this.meta,

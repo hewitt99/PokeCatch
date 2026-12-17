@@ -23,6 +23,11 @@
       <span id="coresBadge" class="badge" hidden></span>
       <button id="retry" hidden>重新加载</button>
     </div>
+    <div class="box-bar" title="导入 ## BOX 八列表；盒内配对 / 多通道 / 目标需要盒子">
+      <span id="boxCount" class="box-count meta">未导入</span>
+      <button type="button" id="importBox" disabled>导入 BOX</button>
+      <button type="button" id="clearBox" class="text" hidden>清除</button>
+    </div>
   </header>
 
   <p id="storageError" class="notice" role="alert" hidden></p>
@@ -40,13 +45,42 @@
       </div>
       <div class="scroll">
         <fieldset id="config" disabled>
-          <label for="kind">玩法分类</label>
-          <select id="kind" class="field"></select>
+          <label id="kindLabel">玩法</label>
+          <div id="kindChips" class="chips kind-chips" role="group" aria-labelledby="kindLabel"></div>
 
-          <label for="fight">关卡 / 首领</label>
-          <div class="fight-pick">
-            <input id="fightFilter" type="search" placeholder="搜索首领名、地区或编号" aria-label="筛选场次">
-            <select id="fight" class="field"></select>
+          <label id="modeLabel">模式</label>
+          <div class="segments" role="group" aria-labelledby="modeLabel">
+            <button type="button" data-mode="recommend" aria-pressed="true">
+              全图鉴推荐
+              <small>假想满级 · 可禁变体重推</small>
+            </button>
+            <button type="button" data-mode="search" aria-pressed="false">
+              盒内配对
+              <small>仅搜盒子已有个体</small>
+            </button>
+            <button type="button" data-mode="multi" aria-pressed="false" hidden>
+              多通道配队
+              <small>互斥 3 人队 · 晶洞期望</small>
+            </button>
+            <button type="button" data-mode="target" aria-pressed="false">
+              提升目标
+              <small>升阶 / Mega / 缺口</small>
+            </button>
+          </div>
+          <p id="modeHint" class="hint"></p>
+
+          <div id="underPanel" class="under-panel" hidden>
+            <label id="themeLabel">地下主题（多选，至多 4）</label>
+            <div id="themeChips" class="chips theme-chips" role="group" aria-labelledby="themeLabel"></div>
+            <p id="themeHint" class="hint">勾选今天要覆盖的通道；派出后游戏会刷新下一条主题。</p>
+          </div>
+
+          <div id="fightPickBlock">
+            <label for="fight">关卡 / 首领</label>
+            <div class="fight-pick">
+              <input id="fightFilter" type="search" placeholder="搜索首领名、地区或编号" aria-label="筛选场次">
+              <select id="fight" class="field"></select>
+            </div>
           </div>
 
           <div class="spotlight">
@@ -58,39 +92,7 @@
             <code id="fightKey" class="tech"></code>
           </div>
 
-          <hr>
-
-          <label id="modeLabel">推演模式</label>
-          <div class="segments" role="group" aria-labelledby="modeLabel">
-            <button type="button" data-mode="recommend" aria-pressed="true">
-              全图鉴推荐
-              <small>假想满级 · 可禁变体重推</small>
-            </button>
-            <button type="button" data-mode="search" aria-pressed="false">
-              盒内配对
-              <small>仅搜盒子已有个体</small>
-            </button>
-            <button type="button" data-mode="target" aria-pressed="false">
-              提升目标
-              <small>升阶 / Mega / 缺口</small>
-            </button>
-          </div>
-          <p id="modeHint" class="hint"></p>
-
-          <div id="boxPanel" class="box-panel">
-            <div class="between">
-              <label class="inline-label">我的盒子 <span id="boxCount" class="meta">未导入</span></label>
-              <div class="box-actions">
-                <button type="button" id="importBox" class="text">导入 BOX</button>
-                <button type="button" id="clearBox" class="text" hidden>清除</button>
-              </div>
-            </div>
-            <p id="boxNotes" class="hint"></p>
-          </div>
-
-          <hr>
-
-          <label id="tierLabel">推演档位</label>
+          <label id="tierLabel">档位</label>
           <div class="segments" role="group" aria-labelledby="tierLabel">
             <button type="button" data-tier="fast" aria-pressed="true">
               快速 · 200 局
@@ -110,8 +112,6 @@
               <button type="button" data-level="real" aria-pressed="false">真实等级</button>
             </div>
           </div>
-
-          <hr>
 
           <div id="banPanel">
             <div class="between">
@@ -172,6 +172,45 @@
       <div class="dialog-actions">
         <button type="button" id="boxCancel" value="cancel">取消</button>
         <button type="button" id="boxConfirm" class="coral" disabled>确认导入成功行</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="subDialog" aria-labelledby="subDialogTitle">
+    <form method="dialog" class="dialog-body sub-dialog-body">
+      <div class="sub-head">
+        <div>
+          <h3 id="subDialogTitle">单槽位平替 / 阶数换算</h3>
+          <p id="subSubtitle" class="hint"></p>
+        </div>
+        <button type="button" id="subCloseTop" aria-label="关闭">×</button>
+      </div>
+      <div id="subTeamStrip" class="sub-team-strip"></div>
+      <div class="sub-controls">
+        <div class="sub-section-label">快捷候选（优先同基础种与盒内已有）</div>
+        <div id="subQuick" class="chips"></div>
+        <div class="dialog-row sub-search-row">
+          <input id="subQuery" type="search" placeholder="搜索中文名 / 英文名 / 编号，如 波士可多拉 或 #306…" autocomplete="off">
+          <label class="sub-check"><input type="checkbox" id="subBoxOnly"> 仅看盒内</label>
+          <label class="sub-check"><input type="checkbox" id="subShiny"> 异色</label>
+          <select id="subLevel" aria-label="等级口径">
+            <option value="max">满级 100</option>
+            <option value="real">真实等级</option>
+          </select>
+        </div>
+        <select id="subPick" size="5" aria-label="选择替换精灵"></select>
+        <p id="subError" class="error-line" hidden></p>
+      </div>
+      <div class="dialog-row sub-run-row">
+        <button type="button" id="subRun" class="coral">开始平替试算</button>
+        <button type="button" id="subRunDeep" hidden>用 1000 局复核</button>
+        <span id="subStatus" class="hint"></span>
+      </div>
+      <div id="subResult" class="sub-result" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="subExport" hidden>导出 JSON</button>
+        <button type="button" id="subApplyBase" hidden>设为基准继续换人</button>
+        <button type="button" id="subCancel" value="cancel">关闭</button>
       </div>
     </form>
   </dialog>

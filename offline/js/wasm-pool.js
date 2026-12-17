@@ -9,6 +9,12 @@
  * - Supports instant `cancelAll()` (terminating busy workers and respawning clean ones).
  */
 
+import {
+  buildSubstituteTeams,
+  summarizeSubstitute,
+  validateSubstitute,
+} from '/js/substitute.mjs';
+
 export const TIER_CONFIG = {
   fast: {
     key: 'fast',
@@ -352,7 +358,7 @@ export class WasmPool {
   /**
    * Build standardized FightSpec for a catalog entry (applies static template fields for timed events).
    */
-  buildFightSpec(entry) {
+  buildFightSpec(entry, shinyBonuses = null) {
     const tpl = entry.template || {};
     const spec = {
       key: entry.key,
@@ -369,6 +375,7 @@ export class WasmPool {
       weather: tpl.weather || entry.weather || null,
       is_night: !!tpl.is_night,
       phase: entry.phase || null,
+      shiny_bonuses: shinyBonuses || {},
     };
     if (entry.kind === 'raid') {
       spec.raid_boss = tpl.boss || entry.foe || entry.id || 150;
@@ -392,6 +399,14 @@ export class WasmPool {
       spec.candy_dex_max = 493;
       spec.candy_max_floor = 200;
     }
+    if (entry.kind === 'underground') {
+      spec.under_theme = entry.theme || tpl.theme || 'volcanic';
+      spec.under_start = tpl.start || 150;
+      spec.under_best = tpl.best || 179;
+      spec.under_dex_max = tpl.dexMax || 493;
+      spec.under_max_floor = 300;
+      spec.under_force_max_level = true;
+    }
     if (entry.kind === 'wb' && entry.phase === 'shield') {
       spec.wb_boost = 1.0;
     }
@@ -402,11 +417,11 @@ export class WasmPool {
    * Full-dex parallel recommend search (`recommend` ladder 0..rankCap, stop at lowest 100% win rank).
    * Shards every search round + 200/1000 final evaluation across all Web Workers.
    */
-  async runRecommend(entry, { tier = 'fast', exclude = [], excludeIds = [], onProgress } = {}) {
+  async runRecommend(entry, { tier = 'fast', exclude = [], excludeIds = [], shinyBonuses = null, onProgress } = {}) {
     const gen = this.gen;
     const t0 = performance.now();
     const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
-    const fight = this.buildFightSpec(entry);
+    const fight = this.buildFightSpec(entry, shinyBonuses);
     const banned = normalizeExclude(exclude.length ? exclude : excludeIds);
 
     // Special case 1: WorldBoss Shield (deterministic damage planner over full dex at Lv.100 Rank 5)
@@ -445,6 +460,70 @@ export class WasmPool {
         team: bestTeam.map((m) => this._enrichMon(m)),
         ladder: [],
         totalRuns: 0,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
+    // Special case: Underground expedition depth
+    if (fight.kind === 'underground') {
+      const depthRuns = tier === 'deep' ? 80 : 40;
+      let runsDone = 0;
+      const report = (label, est) => onProgress?.({ label, runs: runsDone, total: Math.max(runsDone, est) });
+      report('构建地下通道全图鉴候选池…', depthRuns + 80);
+      const poolResp = await this.call(
+        { op: 'recommend_pool', fight, rank: 5, exclude: banned, limit: 48 },
+        gen,
+      );
+      const teamSize = this.gameData?.config?.UNDERGROUND?.TEAM || 3;
+      const bestTeam = (poolResp.seeds?.[0] || poolResp.pool.slice(0, teamSize)).slice(0, teamSize);
+      const seedList = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
+      const chunkSize = Math.max(4, Math.ceil(depthRuns / (this.size * 2)));
+      const chunks = [];
+      for (let i = 0; i < seedList.length; i += chunkSize) chunks.push(seedList.slice(i, i + chunkSize));
+      const parts = await Promise.all(
+        chunks.map(async (seeds) => {
+          const r = await this.call(
+            { op: 'underground_trials', fight, team: bestTeam.map((e) => e.mon || e), seeds },
+            gen,
+          );
+          runsDone += seeds.length;
+          report(`地下通道深度模拟 (${runsDone}/${depthRuns})`, depthRuns);
+          return r;
+        }),
+      );
+      const allTrials = parts.flatMap((p) => p.trials || []);
+      const floors = allTrials.map((t) => t.floor).sort((a, b) => a - b);
+      const mean = floors.length ? floors.reduce((a, b) => a + b, 0) / floors.length : 0;
+      const p50 = floors.length ? floors[Math.floor(floors.length / 2)] : 0;
+      const reach = (th) =>
+        floors.length ? +((floors.filter((f) => f >= th).length / floors.length) * 100).toFixed(1) : 0;
+      const geodeLegend =
+        parts.reduce((s, p) => s + (Number(p.geode_legend) || 0) * (p.trials?.length || 0), 0) /
+        Math.max(1, allTrials.length);
+      const geodeSupreme =
+        parts.reduce((s, p) => s + (Number(p.geode_supreme) || 0) * (p.trials?.length || 0), 0) /
+        Math.max(1, allTrials.length);
+      return {
+        mode: 'underground',
+        fight: entry.key,
+        title: entry.title,
+        kind: entry.kind,
+        tier: cfg.key,
+        tierLabel: cfg.label,
+        exclude: banned,
+        excludeIds: banned.map((e) => e.id),
+        rank: 5,
+        stable: false,
+        depth: +mean.toFixed(1),
+        median: p50,
+        reach: { f150: reach(150), f200: reach(200) },
+        geodeLegend: +geodeLegend.toFixed(2),
+        geodeSupreme: +geodeSupreme.toFixed(3),
+        n: floors.length,
+        team: bestTeam.map((e) => this._enrichMon(e.mon || e)),
+        rankTips: [],
+        ladder: [],
+        totalRuns: runsDone,
         elapsedMs: Math.round(performance.now() - t0),
       };
     }
@@ -750,14 +829,72 @@ export class WasmPool {
   }
 
   /**
-   * BOX auto-pair: WASM `search_box` (available / owned tracks).
-   * Progress is coarse (single worker op) but final_runs match the selected tier.
+   * Multi-theme underground plans: uid-disjoint teams maximizing legend-geode EV sum.
    */
-  async runSearchBox(entry, boxMons, { tier = 'fast', forceMaxLevel = true, onProgress } = {}) {
+  async runUnderMulti(
+    entry,
+    boxMons,
+    { themes = [], tier = 'fast', forceMaxLevel = true, shinyBonuses = null, onProgress } = {},
+  ) {
     const gen = this.gen;
     const t0 = performance.now();
     const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
-    const fight = this.buildFightSpec(entry);
+    const base = entry?.kind === 'underground' ? entry : { key: 'underground:multi', kind: 'underground', theme: 'flooded', template: { start: 150, best: 179 } };
+    const fight = this.buildFightSpec(base, shinyBonuses);
+    const themeList = (themes || []).filter(Boolean).slice(0, 4);
+    onProgress?.({ label: `多通道配队 · ${themeList.length} 主题`, runs: 0, total: 1 });
+    const res = await this.call(
+      {
+        op: 'search_under_multi',
+        fight,
+        themes: themeList,
+        box_mons: boxMons,
+        tier,
+        force_max_level: forceMaxLevel,
+      },
+      gen,
+    );
+    onProgress?.({ label: '多通道配队完成', runs: 1, total: 1 });
+    const plans = (res.plans || []).map((p) => ({
+      theme: p.theme,
+      depth: +Number(p.mean_floor || 0).toFixed(1),
+      median: p.p50 || 0,
+      reach: {
+        f150: +((p.reach_150 || 0) * 100).toFixed(1),
+        f200: +((p.reach_200 || 0) * 100).toFixed(1),
+      },
+      geodeLegend: +Number(p.geode_legend || 0).toFixed(2),
+      geodeSupreme: +Number(p.geode_supreme || 0).toFixed(3),
+      n: p.n || 0,
+      team: (p.team || []).map((e) => this._enrichMon(e.mon || e)),
+    }));
+    return {
+      mode: 'underground-multi',
+      fight: 'underground:multi',
+      title: '地下通道 · 多通道配队',
+      kind: 'underground',
+      tier: cfg.key,
+      tierLabel: cfg.label,
+      level: forceMaxLevel ? 'max' : 'real',
+      themes: themeList,
+      plans,
+      skipped: res.skipped || [],
+      totalGeodeLegend: +Number(res.total_geode_legend || 0).toFixed(2),
+      totalGeodeSupreme: +Number(res.total_geode_supreme || 0).toFixed(3),
+      totalRuns: res.total_runs || 0,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  /**
+   * BOX auto-pair: WASM `search_box` (available / owned tracks).
+   * Progress is coarse (single worker op) but final_runs match the selected tier.
+   */
+  async runSearchBox(entry, boxMons, { tier = 'fast', forceMaxLevel = true, shinyBonuses = null, onProgress } = {}) {
+    const gen = this.gen;
+    const t0 = performance.now();
+    const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
+    const fight = this.buildFightSpec(entry, shinyBonuses);
     onProgress?.({ label: `盒内配对 · ${cfg.label}`, runs: 0, total: 1 });
     const res = await this.call(
       {
@@ -789,6 +926,46 @@ export class WasmPool {
       };
     };
 
+    if (fight.kind === 'underground' && res.under_depth) {
+      const d = res.under_depth;
+      const team = (res.available?.team || []).map((e) => this._enrichMon(e.mon || e));
+      if (!team.length) throw new Error('盒子中没有符合地下通道资格的候选个体');
+      const tips = (res.under_rank_tips || []).map((t) => ({
+        uid: t.uid,
+        id: t.id,
+        name: this.pokeMap.get(t.id)?.name || `#${t.id}`,
+        fromRank: t.from_rank,
+        toRank: t.to_rank,
+        meanFloor: +Number(t.mean_floor || 0).toFixed(1),
+        deltaFloor: +Number(t.delta_floor || 0).toFixed(1),
+        geodeLegend: +Number(t.geode_legend || 0).toFixed(2),
+        geodeSupreme: +Number(t.geode_supreme || 0).toFixed(3),
+      }));
+      return {
+        mode: 'underground',
+        fight: entry.key,
+        title: entry.title,
+        kind: entry.kind,
+        tier: cfg.key,
+        tierLabel: cfg.label,
+        level: forceMaxLevel ? 'max' : 'real',
+        depth: +Number(d.mean_floor || 0).toFixed(1),
+        median: d.p50 || 0,
+        reach: {
+          f150: +((d.reach_150 || 0) * 100).toFixed(1),
+          f200: +((d.reach_200 || 0) * 100).toFixed(1),
+        },
+        geodeLegend: +Number(d.geode_legend || 0).toFixed(2),
+        geodeSupreme: +Number(d.geode_supreme || 0).toFixed(3),
+        n: d.runs || 0,
+        team,
+        rankTips: tips,
+        ladder: [],
+        totalRuns: res.total_runs || 0,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
     const available = mapTrack(res.available);
     const owned = mapTrack(res.owned);
     const primary = available || owned;
@@ -816,11 +993,11 @@ export class WasmPool {
   }
 
   /** Target 4-lane upgrade planner: WASM `search_target`. */
-  async runSearchTarget(entry, boxMons, { tier = 'fast', onProgress } = {}) {
+  async runSearchTarget(entry, boxMons, { tier = 'fast', shinyBonuses = null, onProgress } = {}) {
     const gen = this.gen;
     const t0 = performance.now();
     const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
-    const fight = this.buildFightSpec(entry);
+    const fight = this.buildFightSpec(entry, shinyBonuses);
     onProgress?.({ label: `目标四档 · ${cfg.label}`, runs: 0, total: 1 });
     const res = await this.call(
       { op: 'search_target', fight, box_mons: boxMons, tier: cfg.key },
@@ -866,6 +1043,82 @@ export class WasmPool {
       stepsAvg: best.stepsAvg,
       team: best.team,
       totalRuns: res.total_runs || 0,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  /** Single-slot substitute rank ladder (R0–R5) using parallel `score_teams` calls on seeds 1000.. */
+  async runSubstituteLadder(
+    entry,
+    baseTeam,
+    {
+      slotIdx,
+      replacement,
+      ranks = [0, 1, 2, 3, 4, 5],
+      tier = 'fast',
+      levelMode = 'max',
+      shinyBonuses = null,
+      boxRows = [],
+      onProgress,
+    } = {},
+  ) {
+    const gen = this.gen;
+    const t0 = performance.now();
+    const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
+    const runs = cfg.finalRuns || 200;
+    const maxLv = this.gameData?.config?.MAX_LEVEL || 100;
+    const check = validateSubstitute(entry, baseTeam, slotIdx, replacement?.id, this.gameData);
+    if (!check.ok) throw new Error(check.reason);
+
+    const fight = this.buildFightSpec(entry, shinyBonuses);
+    const { baselineTeam, variants } = buildSubstituteTeams(baseTeam, slotIdx, replacement, ranks, {
+      levelMode,
+      maxLv,
+    });
+    const allTeams = [baselineTeam, ...variants.map((v) => v.team)];
+    const totalTeams = allTeams.length;
+    let done = 0;
+    onProgress?.({ label: `平替试算 · ${cfg.label}`, runs: 0, total: totalTeams * runs });
+
+    const statsList = await Promise.all(
+      allTeams.map(async (team) => {
+        const res = await this.call(
+          { op: 'score_teams', fight, teams: [team], seed_start: 1000, count: runs },
+          gen,
+        );
+        done += 1;
+        onProgress?.({ label: `平替试算 · ${done}/${totalTeams}`, runs: done * runs, total: totalTeams * runs });
+        return Array.isArray(res) ? res[0] : res;
+      }),
+    );
+
+    const [baseStats, ...rankStats] = statsList;
+    const summary = summarizeSubstitute({
+      entry,
+      baseTeam,
+      slotIdx,
+      replacement,
+      baseStats,
+      rankStats,
+      ranks,
+      boxRows,
+      shinyBonuses: shinyBonuses || {},
+      gameData: this.gameData,
+    });
+
+    return {
+      mode: 'substitute',
+      fight: entry.key,
+      title: entry.title,
+      kind: entry.kind,
+      tier: cfg.key,
+      tierLabel: cfg.label,
+      level: levelMode,
+      runs,
+      seedStart: 1000,
+      ...summary,
+      baseTeam: baselineTeam.map((m) => this._enrichMon(m)),
+      totalRuns: totalTeams * runs,
       elapsedMs: Math.round(performance.now() - t0),
     };
   }

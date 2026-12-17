@@ -6,6 +6,20 @@ const TIERS = ['', 'I', 'II', 'III', 'IV', 'V', '异色', '捕捉'];
 const REGIONS = { kanto: '关都', johto: '城都', hoenn: '丰缘', sinnoh: '神奥', unova: '合众', kalos: '卡洛斯' };
 const MEGAS = { 71501: '超级超梦 X', 71502: '超级超梦 Y', 73801: '超级拉帝亚斯',
   73811: '超级拉帝欧斯', 73821: '原始盖欧卡', 73831: '原始固拉多', 73841: '超级烈空坐', 77191: '超级蒂安希' };
+/** Game CONFIG keeps French theme labels; offline/UI catalog uses these keys. */
+const UNDER_THEME_ZH = {
+  flooded: '水淹',
+  volcanic: '火山',
+  crystal: '水晶',
+  dark: '幽暗',
+  ancient: '远古',
+  galleries: '坑道',
+};
+const TYPE_ZH = {
+  normal: '一般', fire: '火', water: '水', grass: '草', electric: '电', ice: '冰',
+  fighting: '格斗', poison: '毒', ground: '地面', flying: '飞行', psychic: '超能',
+  bug: '虫', rock: '岩石', ghost: '幽灵', dragon: '龙', dark: '恶', steel: '钢', fairy: '妖精',
+};
 const date = new Intl.DateTimeFormat('sv-SE', { timeZone: PARIS, dateStyle: 'short' });
 
 function check(ok, message) {
@@ -146,6 +160,29 @@ function events(N, add, now) {
   if (N.CandyRun && C.CANDY_RUN) {
     add({ key: 'candy', kind: 'candy', team: 'candy', title: '糖果工厂', size: C.CANDY_RUN.TEAM,
       template: template({ ...dailyWindow, day, type: 'water', start: 1, best: 0 }) });
+  }
+  if (C.UNDERGROUND?.THEMES?.length) {
+    const themes = C.UNDERGROUND.THEMES;
+    const size = C.UNDERGROUND.TEAM || 3;
+    for (const th of themes) {
+      const zh = UNDER_THEME_ZH[th.key] || th.key;
+      const typesZh = (th.types || []).map((ty) => TYPE_ZH[ty] || ty).join(' / ');
+      add({
+        key: `underground:${th.key}:150`,
+        kind: 'underground',
+        team: 'underground',
+        title: `地下通道 · ${zh}`,
+        subtitle: typesZh ? `属性 ${typesZh} · 出发 150` : '出发 150',
+        size,
+        theme: th.key,
+        template: template({
+          theme: th.key,
+          start: 150,
+          best: 179,
+          types: th.types || [],
+        }),
+      });
+    }
   }
 }
 

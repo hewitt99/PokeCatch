@@ -676,6 +676,79 @@
     return ZH[type] || type;
   }
 
+  const UNDER_THEME_ZH = {
+    flooded: '水淹',
+    volcanic: '火山',
+    crystal: '水晶',
+    dark: '幽暗',
+    ancient: '远古',
+    galleries: '坑道',
+  };
+
+  /** Underground expeditions (Souterrain) — one card per available theme. */
+  function listUnderground() {
+    const N = PCWR.bridge.ns();
+    const U = N.Underground;
+    const C = N.CONFIG?.UNDERGROUND;
+    if (!U || !C?.THEMES?.length) return [];
+    let unlocked = false;
+    try {
+      unlocked = !!U.unlocked?.();
+    } catch {
+      unlocked = false;
+    }
+    if (!unlocked) {
+      return [
+        {
+          kind: 'underground',
+          key: 'underground:locked',
+          team: 'underground',
+          locked: true,
+          off: true,
+          title: '地下通道',
+          subtitle: '未解锁（需森林徽章）',
+        },
+      ];
+    }
+    let best = 0;
+    try {
+      best = +U.best?.() || 0;
+    } catch {
+      best = 0;
+    }
+    const starts = typeof U.starts === 'function' ? U.starts() : [1];
+    const start = Math.max(...(starts?.length ? starts : [1]));
+    let themeKey = null;
+    try {
+      themeKey = U.theme?.(0)?.key || C.THEMES[0].key;
+    } catch {
+      themeKey = C.THEMES[0].key;
+    }
+    const th = C.THEMES.find((t) => t.key === themeKey) || C.THEMES[0];
+    const zh = UNDER_THEME_ZH[th.key] || th.name || th.key;
+    return [
+      {
+        kind: 'underground',
+        key: `underground:${th.key}:${start}`,
+        team: 'underground',
+        theme: th.key,
+        start,
+        best,
+        types: th.types || [],
+        off: false,
+        title: '地下通道',
+        subtitle: PCWR.place.formatWhere({
+          gym: '地下通道',
+          extra: [
+            `主题 ${zh}`,
+            `出发 ${start}`,
+            best ? `纪录 ${best}` : '尚无纪录',
+          ],
+        }),
+      },
+    ];
+  }
+
   /** Daily Candy Factory run (Fabrique de Bonbons). */
   function listCandyFactory() {
     const N = PCWR.bridge.ns();
@@ -789,6 +862,7 @@
       ...listLegMegaRaids(),
       ...listMegaRaids(),
       ...listWorldBoss(),
+      ...listUnderground(),
       ...listCandyFactory(),
       ...listRaids(),
     ];
@@ -813,6 +887,7 @@
     listLegMegaRaids,
     listMegaRaids,
     listWorldBoss,
+    listUnderground,
     listCandyFactory,
     listEvents,
     findFight,

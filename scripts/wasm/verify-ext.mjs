@@ -6,7 +6,7 @@
  * (adapter, host, cache, train, predict/*), connects `PCWR.wasmHost` to the real
  * `extension/wasm/` binary with the exact same BUILD gate as `content/wasm-bridge.js`,
  * and checks:
- *   --gates   : ping/status, BUILD mismatch & missing-BUILD block, predict/* unaffected,
+ *   --gates   : ping/status, BUILD mismatch/missing warn-only, predict/* intact,
  *               cancel recovery, structured debug ring logs (`window.__pcwrWasm`).
  *   --combat  : live Game.S -> FightSpec -> WASM vs Game.sandbox oracle (0-diff on
  *               chanceOnly / wb_shield / candy_trials), search_box dual-track floor,
@@ -67,16 +67,19 @@ async function loadExtensionWasm() {
 
 function checkBuildGate(dataBuild, pageBuild, op) {
   if (DIAGNOSTIC_OPS.has(op)) return { ok: true };
+  if (!dataBuild) {
+    return { ok: false, reason: 'game_data.json 缺少版本标识' };
+  }
   if (dataBuild !== EXPECTED_BUILD) {
     return { ok: false, reason: `扩展数据 BUILD(${dataBuild}) ≠ 适配版本(${EXPECTED_BUILD})` };
   }
   if (!pageBuild) {
-    return { ok: false, reason: '尚未读到游戏 BUILD，请硬刷新游戏页后再计算战斗/练级' };
+    return { ok: true, warning: '尚未读到游戏 BUILD；战斗/练级仍可用' };
   }
   if (String(pageBuild) !== dataBuild) {
     return {
-      ok: false,
-      reason: `游戏版本已变更（页面 ${pageBuild} ≠ 引擎数据 ${dataBuild}），已禁用战斗/练级推演`,
+      ok: true,
+      warning: `游戏页面 BUILD(${pageBuild}) ≠ 引擎数据(${dataBuild})；战斗/练级照常`,
     };
   }
   return { ok: true };
@@ -138,6 +141,7 @@ async function main() {
             pageBuild: pageBuild || null,
             gateOk: gate.ok,
             gateReason: gate.ok ? null : gate.reason,
+            gateWarning: gate.warning || null,
             initInfo,
           },
         };
@@ -240,13 +244,14 @@ async function main() {
         { summary: `dataBuild=${st?.dataBuild}, workers=${st?.workerCount}` },
       );
 
-      // BUILD mismatch blocks combat while predict/* stays functional
+      // Page BUILD mismatch is warn-only: combat still runs; predict/* intact
       const mismatchRes = await page.evaluate(async () => {
         const prev = window.BUILD;
         window.BUILD = 'deadbeef00';
         let blockedErr = null;
+        let wins = null;
         try {
-          await PCWR.wasmHost.chanceOnly({
+          const r = await PCWR.wasmHost.chanceOnly({
             kind: 'zone',
             key: 'zone:150',
             id: 150,
@@ -254,32 +259,45 @@ async function main() {
             reg: 'kanto',
             team: 'zone:150',
           });
+          wins = r?.now?.wins;
         } catch (err) {
           blockedErr = err?.message || String(err);
         }
+        const st = await PCWR.wasmHost.status();
         const roll = PCWR.predictRng.fixedRoll(window.__pcwrNS.Game.S, 'wild', 42, 0);
         const shiny = PCWR.predictShiny.predictShiny({ S: window.__pcwrNS.Game.S });
         window.BUILD = prev;
-        return { blockedErr, roll, shinyStatus: shiny?.status };
+        return {
+          blockedErr,
+          wins,
+          gateOk: st?.gateOk,
+          gateWarning: st?.gateWarning || null,
+          roll,
+          shinyStatus: shiny?.status,
+        };
       });
       record(
-        'gates: BUILD mismatch blocks combat & leaves predict/* intact',
-        Boolean(mismatchRes.blockedErr && /版本|BUILD/.test(mismatchRes.blockedErr)) &&
+        'gates: BUILD mismatch warns but does not block combat; predict intact',
+        !mismatchRes.blockedErr &&
+          mismatchRes.gateOk === true &&
+          !!mismatchRes.gateWarning &&
+          Number.isInteger(mismatchRes.wins) &&
           Number.isFinite(mismatchRes.roll) &&
           mismatchRes.shinyStatus === 'ready',
         {
-          summary: `roll=${mismatchRes.roll?.toFixed(4)}, shiny=${mismatchRes.shinyStatus}`,
-          error: mismatchRes.blockedErr ? undefined : 'combat was not blocked on BUILD mismatch',
+          summary: `wins=${mismatchRes.wins}, warn=${!!mismatchRes.gateWarning}, roll=${mismatchRes.roll?.toFixed(4)}`,
+          error: mismatchRes.blockedErr || undefined,
         },
       );
 
-      // Missing BUILD blocks combat
+      // Missing page BUILD is also warn-only (combat still runs)
       const missingRes = await page.evaluate(async () => {
         const prev = window.BUILD;
         window.BUILD = null;
         let blockedErr = null;
+        let wins = null;
         try {
-          await PCWR.wasmHost.chanceOnly({
+          const r = await PCWR.wasmHost.chanceOnly({
             kind: 'zone',
             key: 'zone:150',
             id: 150,
@@ -287,16 +305,24 @@ async function main() {
             reg: 'kanto',
             team: 'zone:150',
           });
+          wins = r?.now?.wins;
         } catch (err) {
           blockedErr = err?.message || String(err);
         }
+        const st = await PCWR.wasmHost.status();
         window.BUILD = prev;
-        return blockedErr;
+        return { blockedErr, wins, gateOk: st?.gateOk, gateWarning: st?.gateWarning || null };
       });
       record(
-        'gates: missing window.BUILD blocks combat',
-        Boolean(missingRes && /BUILD/.test(missingRes)),
-        { error: missingRes ? undefined : 'missing BUILD did not block combat' },
+        'gates: missing window.BUILD warns but does not block combat',
+        !missingRes.blockedErr &&
+          missingRes.gateOk === true &&
+          !!missingRes.gateWarning &&
+          Number.isInteger(missingRes.wins),
+        {
+          summary: `wins=${missingRes.wins}, warn=${!!missingRes.gateWarning}`,
+          error: missingRes.blockedErr || undefined,
+        },
       );
 
       // Stop / cancel mid-call & clean recovery

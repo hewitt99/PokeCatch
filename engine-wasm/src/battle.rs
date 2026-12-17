@@ -15,7 +15,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct FightSpec {
     pub key: String,
-    pub kind: String, // zone | elite | legmega | mega | gym | league | wb | raid | candy
+    pub kind: String, // zone | elite | legmega | mega | gym | league | wb | raid | candy | underground
     #[serde(default)]
     pub id: i32,
     #[serde(default)]
@@ -58,6 +58,19 @@ pub struct FightSpec {
     pub candy_max_floor: Option<i32>,
     #[serde(default)]
     pub candy_dex_max: Option<i32>,
+    /// Underground expedition theme key, start floor, best record, dex cap
+    #[serde(default)]
+    pub under_theme: Option<String>,
+    #[serde(default)]
+    pub under_start: Option<i32>,
+    #[serde(default)]
+    pub under_best: Option<i32>,
+    #[serde(default)]
+    pub under_dex_max: Option<i32>,
+    #[serde(default)]
+    pub under_max_floor: Option<i32>,
+    #[serde(default)]
+    pub under_force_max_level: Option<bool>,
     /// WorldBoss shield damage multiplier (default 1.0; e.g. 1.5 or 2.0 on low HP boost)
     #[serde(default)]
     pub wb_boost: Option<f64>,
