@@ -1,6 +1,6 @@
 {
   "name": "pokecatch-win-rate",
-  "version": "1.10.1",
+  "version": "2.0.0",
   "private": true,
   "description": "PokeCatch 助手：胜率/练级与闪光、超级石、化石、全收集预测",
   "scripts": {
@@ -11,7 +11,9 @@
     "wasm:data": "node scripts/wasm/extract-data.mjs",
     "wasm:build": "PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:$PATH\" cargo build --manifest-path engine-wasm/Cargo.toml --release --target wasm32-unknown-unknown && mkdir -p offline/wasm && PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:$PATH\" wasm-bindgen --target web --out-dir offline/wasm --out-name pokecatch_wasm engine-wasm/target/wasm32-unknown-unknown/release/pokecatch_wasm.wasm",
     "wasm:test": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --manifest-path engine-wasm/Cargo.toml",
-    "wasm:parity": "node scripts/wasm/parity.mjs --phase2"
+    "wasm:parity": "node scripts/wasm/parity.mjs --phase2",
+    "ext:wasm": "node scripts/wasm/sync-ext.mjs",
+    "ext:verify": "node scripts/wasm/verify-ext.mjs"
   },
   "type": "module",
   "dependencies": {

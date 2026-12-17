@@ -110,21 +110,39 @@
     return `t4|${buildTag()}|${fight?.key || ''}|${unlockDigest(fight)}|${megaStoneDigest()}`;
   }
 
-  /** 推荐：解锁进度 + 石头 + 禁用物种名单；与盒子阵容指纹分开。 */
-  function fpRecommend(fight, excludeIds) {
-    const ex = (excludeIds || [])
-      .map((x) => Math.floor(+x))
-      .filter((n) => Number.isSafeInteger(n) && n > 0)
-      .sort((a, b) => a - b)
-      .join(',');
-    return `r2|${buildTag()}|${fight?.key || ''}|${unlockDigest(fight)}|${megaStoneDigest()}|x:${ex}`;
+  /** 推荐：解锁进度 + 石头 + 精确 (id, shiny) 禁用名单；与盒子阵容指纹分开。 */
+  function fpRecommend(fight, excludeOrIds) {
+    const items = Array.isArray(excludeOrIds) ? excludeOrIds : [];
+    const tokens = [];
+    const seen = new Set();
+    for (const item of items) {
+      let id = 0;
+      let shiny = false;
+      if (item && typeof item === 'object' && item.id != null) {
+        id = Math.floor(+item.id);
+        shiny = !!item.shiny;
+      } else if (typeof item === 'string' && item.includes(':')) {
+        const [a, b] = item.split(':');
+        id = Math.floor(+a);
+        shiny = b === '1' || b === 'true';
+      } else {
+        id = Math.floor(+item);
+      }
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      const tok = `${id}:${shiny ? 1 : 0}`;
+      if (seen.has(tok)) continue;
+      seen.add(tok);
+      tokens.push(tok);
+    }
+    tokens.sort();
+    return `r3|${buildTag()}|${fight?.key || ''}|${unlockDigest(fight)}|${megaStoneDigest()}|x:${tokens.join(',')}`;
   }
 
   function fingerprint(kind, fight, opts = {}) {
     if (kind === 'chance') return fpChance(fight);
     if (kind === 'best') return fpBest(fight);
     if (kind === 'target') return fpTarget(fight);
-    if (kind === 'recommend') return fpRecommend(fight, opts.excludeIds);
+    if (kind === 'recommend') return fpRecommend(fight, opts.exclude ?? opts.excludeIds);
     if (kind === 'train') return fpTrain();
     return '';
   }

@@ -12,6 +12,7 @@
   function start() {
     PCWR.ui.render();
     PCWR.bridge.exposeDebug({ started: true });
+    PCWR.wasmHost?.exposeDebug?.();
     // Keep fab alive across SPA route swaps; refresh open panel when idle.
     setInterval(() => {
       if (!document.getElementById('pcwr-root')) {
@@ -20,7 +21,7 @@
         } catch {}
         return;
       }
-      if (!PCWR.ui.state.open || PCWR.sim.busy()) return;
+      if (!PCWR.ui.state.open || PCWR.wasmHost?.busy?.() || PCWR.sim?.busy?.()) return;
       PCWR.ui.render();
     }, 4000);
   }
