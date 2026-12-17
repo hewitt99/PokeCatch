@@ -16,6 +16,8 @@
       // candy: CANDY_RUN.TEAM (lib/fight-kind.mjs CANDY_FACTORY.teamSize)
       if (fight?.kind === 'candy')
         return N.CONFIG?.CANDY_RUN?.TEAM || N.CONFIG?.TEAM_SIZE || 6;
+      if (fight?.kind === 'underground')
+        return N.CONFIG?.UNDERGROUND?.TEAM || 3;
       // legmega: TEAM_SIZE 6 (lib/fight-kind.mjs LEG_MEGA_RAID.teamSize)
       return N.CONFIG?.TEAM_SIZE || 6;
     } catch {
@@ -90,7 +92,12 @@
     const S = Game.S;
     const has = (u) => !!Game.getMon(u);
     const size = teamSize(fight);
-    if (fight.kind === 'raid' || fight.kind === 'wb' || fight.kind === 'candy') {
+    if (
+      fight.kind === 'raid' ||
+      fight.kind === 'wb' ||
+      fight.kind === 'candy' ||
+      fight.kind === 'underground'
+    ) {
       return (S.eventTeams?.[fight.team] || [])
         .filter((u) => has(u) && canFight(fight, Game.getMon(u)))
         .slice(0, size);

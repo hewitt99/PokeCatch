@@ -5,10 +5,13 @@ use crate::data::GameData;
 use crate::modes::{
     run_candy_floor_trial, run_candy_trial, summarize_candy_depth, wb_evaluate, wb_plan,
 };
+use crate::underground::{
+    run_under_floor_trial, run_under_trial, summarize_under_depth,
+};
 use crate::search::{
     build_recommend_pool_ex, build_seed_teams, eval_team_summary, rank_cap_for, search_box,
-    search_recommend, search_recommend_ex, search_target, EvalStats, ExcludeKey, PoolEntry,
-    SearchTier,
+    search_recommend, search_recommend_ex, search_target, search_under_multi, EvalStats,
+    ExcludeKey, PoolEntry, SearchTier,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -132,6 +135,31 @@ enum ApiRequest {
         team: Vec<MonInput>,
         floor: i32,
         seeds: Vec<i32>,
+    },
+    #[serde(rename = "underground_trials")]
+    UndergroundTrials {
+        fight: FightSpec,
+        team: Vec<MonInput>,
+        seeds: Vec<i32>,
+    },
+    #[serde(rename = "underground_floor_trials")]
+    UndergroundFloorTrials {
+        fight: FightSpec,
+        team: Vec<MonInput>,
+        floor: i32,
+        seeds: Vec<i32>,
+    },
+    #[serde(rename = "search_under_multi")]
+    SearchUnderMulti {
+        fight: FightSpec,
+        #[serde(default)]
+        themes: Vec<String>,
+        #[serde(default)]
+        box_mons: Vec<PoolEntry>,
+        #[serde(default)]
+        tier: SearchTier,
+        #[serde(default)]
+        force_max_level: bool,
     },
     #[serde(rename = "catalog")]
     Catalog,
@@ -432,6 +460,62 @@ pub fn handle_json_request(gd: &GameData, req_json: &str) -> Result<String, Stri
             })
             .map_err(|e| e.to_string())
         }
+        ApiRequest::UndergroundTrials { fight, team, seeds } => {
+            let start = fight.under_start.unwrap_or(1).max(1);
+            let trials: Vec<_> = seeds
+                .into_iter()
+                .map(|s| run_under_trial(&fight, &team, s, gd))
+                .collect();
+            let summary = summarize_under_depth(trials, start, gd);
+            serde_json::to_string(&summary).map_err(|e| e.to_string())
+        }
+        ApiRequest::SearchUnderMulti {
+            fight,
+            themes,
+            box_mons,
+            tier,
+            force_max_level,
+        } => {
+            let res = search_under_multi(&fight, &themes, &box_mons, tier, force_max_level, gd);
+            serde_json::to_string(&res).map_err(|e| e.to_string())
+        }
+        ApiRequest::UndergroundFloorTrials {
+            fight,
+            team,
+            floor,
+            seeds,
+        } => {
+            let mut trials = Vec::with_capacity(seeds.len());
+            let mut wins = 0usize;
+            let mut prog_sum = 0.0_f64;
+            for s in seeds {
+                let r = run_under_floor_trial(&fight, &team, floor, s, gd);
+                if r.win {
+                    wins += 1;
+                }
+                prog_sum += r.prog;
+                trials.push(r);
+            }
+            let total = trials.len();
+            let pct = if total > 0 {
+                (wins as f64) / (total as f64)
+            } else {
+                0.0
+            };
+            let prog = if total > 0 {
+                prog_sum / (total as f64)
+            } else {
+                0.0
+            };
+            serde_json::to_string(&RunTrialsResponse {
+                trials,
+                wins,
+                total,
+                pct,
+                prog,
+            })
+            .map_err(|e| e.to_string())
+        }
         ApiRequest::Catalog => serde_json::to_string(&gd.fights).map_err(|e| e.to_string()),
         ApiRequest::PokemonDict => {
             let list: Vec<PokemonBrief<'_>> = gd
@@ -509,6 +593,12 @@ mod tests {
             candy_start: None,
             candy_max_floor: None,
             candy_dex_max: None,
+            under_theme: None,
+            under_start: None,
+            under_best: None,
+            under_dex_max: None,
+            under_max_floor: None,
+            under_force_max_level: None,
             wb_boost: None,
             shiny_bonuses: Default::default(),
             trainer_key: None,

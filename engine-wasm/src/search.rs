@@ -12,6 +12,9 @@ use crate::modes::{
     run_candy_floor_trial, run_candy_trial, summarize_candy_depth, wb_evaluate, CandyDepthSummary,
     WbShieldResult,
 };
+use crate::underground::{
+    run_under_floor_trial, run_under_trial, summarize_under_depth, UnderDepthSummary, UnderRankTip,
+};
 use crate::stats::{choose_move, max_hp, stats_of, Mon, StatContext};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -247,6 +250,8 @@ pub fn team_size_for(fight: &FightSpec, data: &GameData) -> usize {
         data.cfg.raid_mine
     } else if fight.kind == "candy" {
         data.cfg.candy_team
+    } else if fight.kind == "underground" {
+        data.under.team
     } else {
         data.cfg.team_size
     }
@@ -323,7 +328,7 @@ pub fn can_enter_fight(fight: &FightSpec, mon_id: i32, data: &GameData) -> bool 
     // Open-everywhere modes
     if matches!(
         fight.kind.as_str(),
-        "raid" | "wb" | "candy" | "legmega" | "mega" | "elite" | "league"
+        "raid" | "wb" | "candy" | "underground" | "legmega" | "mega" | "elite" | "league"
     ) {
         return true;
     }
@@ -1124,7 +1129,233 @@ pub struct BoxSearchResult {
     pub wb_shield: Option<WbShieldResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candy_depth: Option<CandyDepthSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub under_depth: Option<UnderDepthSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub under_rank_tips: Option<Vec<UnderRankTip>>,
     pub total_runs: usize,
+}
+
+/// One theme plan from multi-channel underground search (uid-disjoint across plans).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnderMultiPlan {
+    pub theme: String,
+    pub team: Vec<PoolEntry>,
+    pub mean_floor: f64,
+    pub p50: i32,
+    pub reach_150: f64,
+    pub reach_200: f64,
+    pub geode_legend: f64,
+    pub geode_supreme: f64,
+    pub n: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnderMultiResult {
+    pub plans: Vec<UnderMultiPlan>,
+    pub total_geode_legend: f64,
+    pub total_geode_supreme: f64,
+    pub themes_requested: Vec<String>,
+    pub themes_planned: Vec<String>,
+    pub skipped: Vec<String>,
+    pub total_runs: usize,
+}
+
+/// Probe + 1-swap screen, then depth MC for one underground theme on a filtered pool.
+fn search_one_under_theme(
+    fight: &FightSpec,
+    pool: &[PoolEntry],
+    tier: SearchTier,
+    data: &GameData,
+) -> Option<(Vec<PoolEntry>, UnderDepthSummary, usize)> {
+    let team_n = team_size_for(fight, data);
+    if pool.len() < team_n {
+        return None;
+    }
+    let start = fight.under_start.unwrap_or(1).max(1);
+    let best_rec = fight.under_best.unwrap_or(0).max(0);
+    let mut probe = (best_rec + 10).max(start + 5).min(200);
+    if data.under.guard_every > 0 && probe % data.under.guard_every == 0 {
+        probe = (probe - 1).max(1);
+    }
+    let seeds = build_seed_teams(fight, pool, data);
+    let mut best_team: Vec<PoolEntry> = seeds.into_iter().next().unwrap_or_default();
+    if best_team.len() < team_n {
+        return None;
+    }
+    let mut total_runs = 0usize;
+
+    let eval_probe = |t: &[PoolEntry], runs: &mut usize| -> f64 {
+        let mi = team_mon_inputs(t);
+        let mut sc = 0.0;
+        for s in 0..8 {
+            let r = run_under_floor_trial(fight, &mi, probe, s, data);
+            *runs += 1;
+            sc += (if r.win { 1.0 } else { 0.0 }) + 0.5 * r.prog;
+        }
+        sc
+    };
+
+    let mut best_score = eval_probe(&best_team, &mut total_runs);
+    let cand_limit = pool.len().min(16);
+    for _ in 0..3 {
+        let mut improved = false;
+        for slot in 0..best_team.len() {
+            let mut without = best_team.clone();
+            without.remove(slot);
+            for cand in pool.iter().take(cand_limit) {
+                if !fits_team(fight, &without, cand, data) {
+                    continue;
+                }
+                let mut trial = without.clone();
+                trial.insert(slot, cand.clone());
+                let sc = eval_probe(&trial, &mut total_runs);
+                if sc > best_score + 1e-9 {
+                    best_score = sc;
+                    best_team = trial;
+                    improved = true;
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    let mi = team_mon_inputs(&best_team);
+    let depth_runs = match tier {
+        SearchTier::Deep => 80,
+        _ => 40,
+    };
+    let mut depth_trials = Vec::with_capacity(depth_runs);
+    for s in 0..depth_runs {
+        depth_trials.push(run_under_trial(fight, &mi, 1000 + (s as i32), data));
+        total_runs += 1;
+    }
+    let mut summary = summarize_under_depth(depth_trials, start, data);
+    // Drop per-trial payload for multi-plan responses (keep aggregates only).
+    summary.trials.clear();
+    Some((best_team, summary, total_runs))
+}
+
+/// Multi-theme underground plans: greedily lock the theme whose best remaining team
+/// has the highest legend-geode EV, remove those uids, repeat (≤4 themes).
+pub fn search_under_multi(
+    base: &FightSpec,
+    themes: &[String],
+    box_mons: &[PoolEntry],
+    tier: SearchTier,
+    force_max_level: bool,
+    data: &GameData,
+) -> UnderMultiResult {
+    let mut themes: Vec<String> = themes
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    themes.dedup();
+    if themes.len() > 4 {
+        themes.truncate(4);
+    }
+    let themes_requested = themes.clone();
+
+    let mut fight = base.clone();
+    fight.kind = "underground".into();
+    if fight.under_start.is_none() {
+        fight.under_start = Some(150);
+    }
+    if fight.under_best.is_none() {
+        fight.under_best = Some(179);
+    }
+    if fight.under_dex_max.is_none() {
+        fight.under_dex_max = Some(493);
+    }
+    if fight.under_force_max_level.is_none() {
+        fight.under_force_max_level = Some(force_max_level);
+    }
+
+    let full_pool = build_box_pool(&fight, box_mons, false, true, data);
+    let team_n = team_size_for(&fight, data);
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut remaining = themes;
+    let mut plans = Vec::new();
+    let mut skipped = Vec::new();
+    let mut total_runs = 0usize;
+
+    while !remaining.is_empty() && plans.len() < 4 {
+        let avail: Vec<PoolEntry> = full_pool
+            .iter()
+            .filter(|e| !used.contains(&e.mon.uid))
+            .cloned()
+            .collect();
+        if avail.len() < team_n {
+            skipped.extend(remaining.drain(..));
+            break;
+        }
+
+        let mut best: Option<(usize, String, Vec<PoolEntry>, UnderDepthSummary, usize)> = None;
+        for (i, theme) in remaining.iter().enumerate() {
+            let mut f = fight.clone();
+            f.under_theme = Some(theme.clone());
+            f.key = format!(
+                "underground:{}:{}",
+                theme,
+                f.under_start.unwrap_or(150)
+            );
+            if let Some((team, summary, runs)) = search_one_under_theme(&f, &avail, tier, data) {
+                let better = match &best {
+                    None => true,
+                    Some((_, _, _, prev, _)) => {
+                        summary.geode_legend > prev.geode_legend + 1e-12
+                            || ((summary.geode_legend - prev.geode_legend).abs() < 1e-12
+                                && summary.geode_supreme > prev.geode_supreme + 1e-12)
+                            || ((summary.geode_legend - prev.geode_legend).abs() < 1e-12
+                                && (summary.geode_supreme - prev.geode_supreme).abs() < 1e-12
+                                && summary.mean_floor > prev.mean_floor + 1e-9)
+                    }
+                };
+                if better {
+                    best = Some((i, theme.clone(), team, summary, runs));
+                }
+            }
+        }
+
+        let Some((idx, theme, team, summary, runs)) = best else {
+            skipped.extend(remaining.drain(..));
+            break;
+        };
+        total_runs += runs;
+        for e in &team {
+            used.insert(e.mon.uid.clone());
+        }
+        plans.push(UnderMultiPlan {
+            theme: theme.clone(),
+            team,
+            mean_floor: summary.mean_floor,
+            p50: summary.p50,
+            reach_150: summary.reach_150,
+            reach_200: summary.reach_200,
+            geode_legend: summary.geode_legend,
+            geode_supreme: summary.geode_supreme,
+            n: summary.runs,
+        });
+        remaining.remove(idx);
+    }
+    skipped.extend(remaining);
+
+    let total_geode_legend: f64 = plans.iter().map(|p| p.geode_legend).sum();
+    let total_geode_supreme: f64 = plans.iter().map(|p| p.geode_supreme).sum();
+    let themes_planned: Vec<String> = plans.iter().map(|p| p.theme.clone()).collect();
+
+    UnderMultiResult {
+        plans,
+        total_geode_legend,
+        total_geode_supreme,
+        themes_requested,
+        themes_planned,
+        skipped,
+        total_runs,
+    }
 }
 
 /// Box dual-track search (`available` + `owned` + `now` floor check), dispatching `wb:shield` & `candy`.
@@ -1153,7 +1384,138 @@ pub fn search_box(
             owned: None,
             wb_shield: Some(res),
             candy_depth: None,
+            under_depth: None,
+            under_rank_tips: None,
             total_runs: 0,
+        };
+    }
+
+    // Underground: probe screen + depth MC + rank-up tips
+    if fight.kind == "underground" {
+        let start = fight.under_start.unwrap_or(1).max(1);
+        let best = fight.under_best.unwrap_or(0).max(0);
+        let mut probe = (best + 10).max(start + 5).min(200);
+        if data.under.guard_every > 0 && probe % data.under.guard_every == 0 {
+            probe = (probe - 1).max(1);
+        }
+        let pool = build_box_pool(fight, box_mons, false, true, data);
+        let seeds = build_seed_teams(fight, &pool, data);
+        let mut best_team: Vec<PoolEntry> = seeds.into_iter().next().unwrap_or_default();
+        let mut total_runs = 0usize;
+
+        let eval_probe = |t: &[PoolEntry], runs: &mut usize| -> f64 {
+            let mi = team_mon_inputs(t);
+            let mut sc = 0.0;
+            for s in 0..8 {
+                let r = run_under_floor_trial(fight, &mi, probe, s, data);
+                *runs += 1;
+                sc += (if r.win { 1.0 } else { 0.0 }) + 0.5 * r.prog;
+            }
+            sc
+        };
+
+        if !best_team.is_empty() {
+            let mut best_score = eval_probe(&best_team, &mut total_runs);
+            let cand_limit = pool.len().min(16);
+            for _ in 0..3 {
+                let mut improved = false;
+                for slot in 0..best_team.len() {
+                    let mut without = best_team.clone();
+                    without.remove(slot);
+                    for cand in pool.iter().take(cand_limit) {
+                        if !fits_team(fight, &without, cand, data) {
+                            continue;
+                        }
+                        let mut trial = without.clone();
+                        trial.insert(slot, cand.clone());
+                        let sc = eval_probe(&trial, &mut total_runs);
+                        if sc > best_score + 1e-9 {
+                            best_score = sc;
+                            best_team = trial;
+                            improved = true;
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+        }
+
+        let mi = team_mon_inputs(&best_team);
+        let depth_runs = match tier {
+            SearchTier::Deep => 80,
+            _ => 40,
+        };
+        let mut depth_trials = Vec::with_capacity(depth_runs);
+        for s in 0..depth_runs {
+            depth_trials.push(run_under_trial(fight, &mi, 1000 + (s as i32), data));
+            total_runs += 1;
+        }
+        let summary = summarize_under_depth(depth_trials, start, data);
+        let base_mean = summary.mean_floor;
+
+        // Rank-up tips: try +1..RANK_MAX on each slot (20 seeds)
+        let mut tips = Vec::new();
+        let tip_seeds = 20i32;
+        for (idx, entry) in best_team.iter().enumerate() {
+            let from = entry.mon.rank;
+            if from >= data.cfg.rank_max {
+                continue;
+            }
+            let to = (from + 1).min(data.cfg.rank_max);
+            let mut hypo = mi.clone();
+            if let Some(m) = hypo.get_mut(idx) {
+                m.rank = to;
+            }
+            let mut trials = Vec::with_capacity(tip_seeds as usize);
+            for s in 0..tip_seeds {
+                trials.push(run_under_trial(fight, &hypo, 2000 + s, data));
+                total_runs += 1;
+            }
+            let tip_sum = summarize_under_depth(trials, start, data);
+            if tip_sum.mean_floor > base_mean + 0.5 {
+                tips.push(UnderRankTip {
+                    uid: entry.mon.uid.clone(),
+                    id: entry.mon.id,
+                    from_rank: from,
+                    to_rank: to,
+                    mean_floor: tip_sum.mean_floor,
+                    delta_floor: tip_sum.mean_floor - base_mean,
+                    geode_legend: tip_sum.geode_legend,
+                    geode_supreme: tip_sum.geode_supreme,
+                });
+            }
+        }
+        tips.sort_by(|a, b| {
+            b.delta_floor
+                .partial_cmp(&a.delta_floor)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        return BoxSearchResult {
+            now: None,
+            available: Some(SearchOutcome {
+                team: best_team,
+                stats: EvalStats {
+                    n: summary.runs,
+                    wins: 0,
+                    rate: summary.mean_floor,
+                    prog: summary.p50 as f64,
+                    score: summary.mean_floor,
+                    steps_avg: 0.0,
+                    errors: 0,
+                },
+                trials: Vec::new(),
+                total_runs,
+                rounds: 3,
+            }),
+            owned: None,
+            wb_shield: None,
+            candy_depth: None,
+            under_depth: Some(summary),
+            under_rank_tips: Some(tips),
+            total_runs,
         };
     }
 
@@ -1237,6 +1599,8 @@ pub fn search_box(
             owned: None,
             wb_shield: None,
             candy_depth: Some(summary),
+            under_depth: None,
+            under_rank_tips: None,
             total_runs,
         };
     }
@@ -1307,6 +1671,8 @@ pub fn search_box(
         owned: owned_out,
         wb_shield: None,
         candy_depth: None,
+        under_depth: None,
+        under_rank_tips: None,
         total_runs,
     }
 }
@@ -1343,6 +1709,62 @@ struct LaneSpec {
     upgrade_reserve: usize,
 }
 
+fn target_entry_cost(entry: &PoolEntry, orig_rank: u8, data: &GameData) -> i32 {
+    let tag = entry.tag.as_deref();
+    if tag == Some("owned") {
+        return 0;
+    }
+    let is_legend = data.poke(entry.mon.id).map_or(false, |p| p.is_legend);
+    let delta = entry.mon.rank.saturating_sub(orig_rank) as i32;
+    let rank_cost = if is_legend { delta * 100 } else { delta * 10 };
+    match tag {
+        Some("mega") => if entry.mon.shiny { 60 } else { 40 },
+        Some(t) if t.starts_with("mega:r") => (if entry.mon.shiny { 60 } else { 40 }) + rank_cost,
+        Some(t) if t.starts_with("rank:") => rank_cost,
+        Some("catch_shiny_mega") => 250 + (entry.mon.rank as i32) * if is_legend { 100 } else { 10 },
+        _ => (if is_legend { 300 } else { 80 }) + (entry.mon.rank as i32) * if is_legend { 100 } else { 10 },
+    }
+}
+
+fn cmp_pool_entry(
+    a: &PoolEntry,
+    b: &PoolEntry,
+    orig_ranks: &HashMap<&str, u8>,
+    data: &GameData,
+) -> std::cmp::Ordering {
+    const EPS: f64 = 1e-6;
+    if (b.heuristic - a.heuristic).abs() > EPS {
+        return b
+            .heuristic
+            .partial_cmp(&a.heuristic)
+            .unwrap_or(std::cmp::Ordering::Equal);
+    }
+    let ca = target_entry_cost(
+        a,
+        a.source_uid
+            .as_deref()
+            .and_then(|u| orig_ranks.get(u).copied())
+            .unwrap_or(0),
+        data,
+    );
+    let cb = target_entry_cost(
+        b,
+        b.source_uid
+            .as_deref()
+            .and_then(|u| orig_ranks.get(u).copied())
+            .unwrap_or(0),
+        data,
+    );
+    ca.cmp(&cb)
+        .then_with(|| a.away.cmp(&b.away))
+        .then_with(|| a.mon.uid.cmp(&b.mon.uid))
+}
+
+#[inline]
+fn meets_target_rate(stats: &EvalStats) -> bool {
+    stats.n > 0 && stats.wins * 10 >= stats.n * 9
+}
+
 fn build_target_pool(
     fight: &FightSpec,
     box_mons: &[PoolEntry],
@@ -1352,14 +1774,17 @@ fn build_target_pool(
     let foes = sample_foes_for_heuristic(fight, data);
     let max_lv = data.cfg.max_level;
     let fight_rank_max = rank_cap_for(fight, data);
-    // Lane rank_cap only caps hypothetical catch fill; owned upgrades always go to fight max
-    // (matches extension target.js upgradeMons → UNDERGROUND.RANK_MAX every lane).
-    let hypo_rank = spec.rank_cap.min(fight_rank_max);
-    let owned_up_rank = fight_rank_max;
+    let lane_rank_cap = spec.rank_cap.min(fight_rank_max);
+    let hypo_rank = lane_rank_cap;
+    let owned_up_rank = lane_rank_cap;
 
+    let mut owned_exact_ids: HashSet<i32> = HashSet::new();
     let mut owned_species: HashSet<i32> = HashSet::new();
+    let mut orig_ranks: HashMap<&str, u8> = HashMap::new();
     for e in box_mons {
+        owned_exact_ids.insert(e.mon.id);
         owned_species.insert(e.mon.id);
+        orig_ranks.insert(e.mon.uid.as_str(), e.mon.rank);
         if let Some(p) = data.poke(e.mon.id) {
             owned_species.insert(p.base_id);
         }
@@ -1367,7 +1792,24 @@ fn build_target_pool(
 
     // 1. Owned box specimens first (leveled to Lv.100, keeping real rank/shiny/taste)
     let mut owned_list: Vec<PoolEntry> = Vec::new();
-    let mut upgrades_list: Vec<PoolEntry> = Vec::new();
+    // Deduplicate upgrades per target (id, shiny, rank), keeping the highest-orig-rank (lowest-cost) source.
+    let mut best_upgrades: HashMap<(i32, bool, u8), (u8, PoolEntry)> = HashMap::new();
+    let mut insert_upgrade = |orig_rank: u8, cand: PoolEntry| {
+        let key = (cand.mon.id, cand.mon.shiny, cand.mon.rank);
+        let replace = match best_upgrades.get(&key) {
+            None => true,
+            Some((prev_rank, prev)) => {
+                orig_rank > *prev_rank
+                    || (orig_rank == *prev_rank && !cand.away && prev.away)
+                    || (orig_rank == *prev_rank
+                        && cand.away == prev.away
+                        && cand.heuristic > prev.heuristic + 1e-9)
+            }
+        };
+        if replace {
+            best_upgrades.insert(key, (orig_rank, cand));
+        }
+    };
 
     for e in box_mons {
         if !can_enter_fight(fight, e.mon.id, data) {
@@ -1380,7 +1822,7 @@ fn build_target_pool(
         owned.heuristic = score_candidate(fight, &owned.mon, &foes, data);
         owned_list.push(owned);
 
-        // Hypothetical rank upgrade of owned mon (every lane → fight max rank)
+        // Hypothetical rank upgrade of owned mon (capped by this lane's rank_cap)
         if owned_up_rank > e.mon.rank {
             let mut up = e.clone();
             up.mon.uid = format!("up:{}:r{}", e.mon.uid, owned_up_rank);
@@ -1389,44 +1831,55 @@ fn build_target_pool(
             up.source_uid = Some(e.mon.uid.clone());
             up.tag = Some(format!("rank:{}", owned_up_rank));
             up.heuristic = score_candidate(fight, &up.mon, &foes, data);
-            upgrades_list.push(up);
+            insert_upgrade(e.mon.rank, up);
         }
 
-        // Hypothetical Mega upgrade of owned mon (preserves shiny via clone)
+        // Hypothetical Mega upgrade of non-Mega owned mon (skip already-owned Mega species)
+        let is_mega = data.poke(e.mon.id).map_or(false, |p| p.is_mega);
         let base_id = data.poke(e.mon.id).map(|p| p.base_id).unwrap_or(e.mon.id);
-        if let Some(megas) = data.mega_by_base.get(&base_id) {
-            for &mid in megas {
-                let Some(mp) = data.poke(mid) else { continue };
-                if mp.mega_stone_tier > spec.max_stone_tier {
-                    continue;
+        if !is_mega {
+            if let Some(megas) = data.mega_by_base.get(&base_id) {
+                for &mid in megas {
+                    if owned_exact_ids.contains(&mid) {
+                        continue;
+                    }
+                    let Some(mp) = data.poke(mid) else { continue };
+                    if mp.mega_stone_tier > spec.max_stone_tier {
+                        continue;
+                    }
+                    if !can_enter_fight(fight, mid, data) {
+                        continue;
+                    }
+                    // Keep real rank first (matches extension/src/target.js)
+                    let mut mup = e.clone();
+                    mup.mon.uid = format!("up:{}:mega{}:r{}", e.mon.uid, mid, e.mon.rank);
+                    mup.mon.id = mid;
+                    mup.mon.level = max_lv;
+                    mup.source_uid = Some(e.mon.uid.clone());
+                    mup.tag = Some("mega".to_string());
+                    mup.heuristic = score_candidate(fight, &mup.mon, &foes, data);
+                    insert_upgrade(e.mon.rank, mup);
+
+                    // Separate Mega + rank upgrade candidate when lane allows higher rank
+                    if owned_up_rank > e.mon.rank {
+                        let mut mrup = e.clone();
+                        mrup.mon.uid = format!("up:{}:mega{}:r{}", e.mon.uid, mid, owned_up_rank);
+                        mrup.mon.id = mid;
+                        mrup.mon.level = max_lv;
+                        mrup.mon.rank = owned_up_rank;
+                        mrup.source_uid = Some(e.mon.uid.clone());
+                        mrup.tag = Some(format!("mega:r{}", owned_up_rank));
+                        mrup.heuristic = score_candidate(fight, &mrup.mon, &foes, data);
+                        insert_upgrade(e.mon.rank, mrup);
+                    }
                 }
-                if !can_enter_fight(fight, mid, data) {
-                    continue;
-                }
-                let up_rank = e.mon.rank.max(owned_up_rank);
-                let mut mup = e.clone();
-                mup.mon.uid = format!("up:{}:mega{}:r{}", e.mon.uid, mid, up_rank);
-                mup.mon.id = mid;
-                mup.mon.level = max_lv;
-                mup.mon.rank = up_rank;
-                mup.source_uid = Some(e.mon.uid.clone());
-                mup.tag = Some("mega".to_string());
-                mup.heuristic = score_candidate(fight, &mup.mon, &foes, data);
-                upgrades_list.push(mup);
             }
         }
     }
 
-    owned_list.sort_by(|a, b| {
-        b.heuristic
-            .partial_cmp(&a.heuristic)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    upgrades_list.sort_by(|a, b| {
-        b.heuristic
-            .partial_cmp(&a.heuristic)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let mut upgrades_list: Vec<PoolEntry> = best_upgrades.into_values().map(|(_, e)| e).collect();
+    owned_list.sort_by(|a, b| cmp_pool_entry(a, b, &orig_ranks, data));
+    upgrades_list.sort_by(|a, b| cmp_pool_entry(a, b, &orig_ranks, data));
 
     // 2. Hypothetical full-dex fill for remaining pool slots
     let mut hypo_list: Vec<PoolEntry> = Vec::new();
@@ -1493,12 +1946,128 @@ fn build_target_pool(
     let rem = spec.pool_cap.saturating_sub(pool.len());
     pool.extend(hypo_list.into_iter().take(rem));
 
-    pool.sort_by(|a, b| {
-        b.heuristic
-            .partial_cmp(&a.heuristic)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    pool.sort_by(|a, b| cmp_pool_entry(a, b, &orig_ranks, data));
     pool
+}
+
+/// Downgrade redundant upgrades in a lane team while preserving `wins/n >= 0.9`
+/// on the exact final seed window (`1000..1000+final_runs`).
+fn prune_target_team(
+    fight: &FightSpec,
+    mut team: Vec<PoolEntry>,
+    mut stats: EvalStats,
+    mut trials: Vec<TrialResult>,
+    owned_by_uid: &HashMap<String, PoolEntry>,
+    top_owned: &[PoolEntry],
+    final_runs: usize,
+    data: &GameData,
+) -> (Vec<PoolEntry>, EvalStats, Vec<TrialResult>, usize) {
+    if !meets_target_rate(&stats) || final_runs == 0 {
+        return (team, stats, trials, 0);
+    }
+
+    let mut extra_runs = 0usize;
+    let mut changed = false;
+
+    let orig_rank_of = |e: &PoolEntry| -> u8 {
+        e.source_uid
+            .as_deref()
+            .and_then(|u| owned_by_uid.get(u))
+            .map(|o| o.mon.rank)
+            .unwrap_or(0)
+    };
+
+    let mut order: Vec<(usize, i32)> = team
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let cost = target_entry_cost(e, orig_rank_of(e), data);
+            (cost > 0).then_some((i, cost))
+        })
+        .collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    for (slot, orig_cost) in order {
+        let cur = team[slot].clone();
+        let orig = cur.source_uid.as_deref().and_then(|u| owned_by_uid.get(u));
+        let orig_rank = orig.map(|o| o.mon.rank).unwrap_or(0);
+        let tag = cur.tag.as_deref().unwrap_or("");
+        let mut candidates: Vec<PoolEntry> = Vec::new();
+
+        // Try cheapest replacements first: original owned mon -> top owned substitutes (for expensive slots)
+        // -> lower-rank versions of the same upgrade.
+        if let Some(o) = orig {
+            candidates.push(o.clone());
+        }
+        if orig.is_none() || orig_cost >= 40 {
+            for o in top_owned.iter().take(8) {
+                if orig.map_or(true, |x| x.mon.uid != o.mon.uid) {
+                    candidates.push(o.clone());
+                }
+            }
+        }
+        if tag.starts_with("mega:r") {
+            let cur_r = cur.mon.rank;
+            if orig_rank < cur_r {
+                for r in orig_rank..cur_r {
+                    let mut c = cur.clone();
+                    c.mon.rank = r;
+                    let src = cur.source_uid.as_deref().unwrap_or(cur.mon.uid.as_str());
+                    c.mon.uid = format!("up:{}:mega{}:r{}", src, cur.mon.id, r);
+                    c.tag = Some(if r == orig_rank {
+                        "mega".to_string()
+                    } else {
+                        format!("mega:r{}", r)
+                    });
+                    candidates.push(c);
+                }
+            }
+        } else if tag.starts_with("rank:") {
+            let cur_r = cur.mon.rank;
+            if orig_rank + 1 < cur_r {
+                for r in (orig_rank + 1)..cur_r {
+                    let mut c = cur.clone();
+                    c.mon.rank = r;
+                    let src = cur.source_uid.as_deref().unwrap_or(cur.mon.uid.as_str());
+                    c.mon.uid = format!("up:{}:r{}", src, r);
+                    c.tag = Some(format!("rank:{}", r));
+                    candidates.push(c);
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            continue;
+        }
+        let mut without = team.clone();
+        without.remove(slot);
+
+        for cand in candidates {
+            if !fits_team(fight, &without, &cand, data) {
+                continue;
+            }
+            let mut trial_team = without.clone();
+            trial_team.insert(slot, cand);
+            let mi = team_mon_inputs(&trial_team);
+            let st = eval_team_summary(fight, &mi, 1000, final_runs, data);
+            extra_runs += final_runs;
+            if meets_target_rate(&st) {
+                team = trial_team;
+                stats = st;
+                changed = true;
+                break;
+            }
+        }
+    }
+
+    if changed {
+        let mi = team_mon_inputs(&team);
+        let (st, tr) = eval_team_seeds(fight, &mi, 1000, final_runs, data);
+        stats = st;
+        trials = tr;
+    }
+
+    (team, stats, trials, extra_runs)
 }
 
 /// Target 4-lane hypothetical planner (`easy`, `mid`, `hard`, `ceiling`).
@@ -1509,6 +2078,7 @@ pub fn search_target(
     data: &GameData,
 ) -> TargetResult {
     let rcap = rank_cap_for(fight, data);
+    let cfg = tier.config();
     let lane_specs = [
         LaneSpec {
             key: "easy",
@@ -1523,7 +2093,7 @@ pub fn search_target(
         LaneSpec {
             key: "mid",
             label: "进阶目标",
-            rank_cap: 0,
+            rank_cap: 2.min(rcap),
             max_stone_tier: 2,
             allow_new_legends: false,
             allow_shiny_mega: false,
@@ -1552,15 +2122,56 @@ pub fn search_target(
         },
     ];
 
+    // Precompute max-level owned specimens map & sorted list for post-search pruning.
+    let foes = sample_foes_for_heuristic(fight, data);
+    let max_lv = data.cfg.max_level;
+    let mut owned_by_uid: HashMap<String, PoolEntry> = HashMap::new();
+    let mut top_owned: Vec<PoolEntry> = Vec::new();
+    for e in box_mons {
+        if !can_enter_fight(fight, e.mon.id, data) {
+            continue;
+        }
+        let mut owned = e.clone();
+        owned.mon.level = max_lv;
+        owned.source_uid = Some(e.mon.uid.clone());
+        owned.tag = Some("owned".to_string());
+        owned.heuristic = score_candidate(fight, &owned.mon, &foes, data);
+        owned_by_uid.insert(e.mon.uid.clone(), owned.clone());
+        top_owned.push(owned);
+    }
+    top_owned.sort_by(|a, b| {
+        b.heuristic
+            .partial_cmp(&a.heuristic)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.away.cmp(&b.away))
+            .then_with(|| a.mon.uid.cmp(&b.mon.uid))
+    });
+
     let mut lanes = Vec::new();
     let mut total_runs = 0usize;
 
     for spec in &lane_specs {
         let pool = build_target_pool(fight, box_mons, spec, data);
         if let Some(out) = search_from_pool(fight, &pool, tier, data) {
-            total_runs += out.total_runs;
-            let gaps: Vec<String> = out
-                .team
+            let mut lane_runs = out.total_runs;
+            let (team, stats, trials) = if spec.key != "ceiling" {
+                let (t, s, tr, extra) = prune_target_team(
+                    fight,
+                    out.team,
+                    out.stats,
+                    out.trials,
+                    &owned_by_uid,
+                    &top_owned,
+                    cfg.final_runs,
+                    data,
+                );
+                lane_runs += extra;
+                (t, s, tr)
+            } else {
+                (out.team, out.stats, out.trials)
+            };
+            total_runs += lane_runs;
+            let gaps: Vec<String> = team
                 .iter()
                 .filter_map(|e| {
                     let name = data
@@ -1570,6 +2181,9 @@ pub fn search_target(
                     match e.tag.as_deref() {
                         Some("owned") => None,
                         Some("mega") => Some(format!("超级进化 {}", name)),
+                        Some(t) if t.starts_with("mega:r") => {
+                            Some(format!("超级进化 {} 并升至 {}", name, &t[6..]))
+                        }
                         Some(t) if t.starts_with("rank:") => {
                             Some(format!("{} 升至 {}", name, &t[5..]))
                         }
@@ -1581,14 +2195,180 @@ pub fn search_target(
             lanes.push(TargetLaneResult {
                 lane: spec.key.to_string(),
                 label: spec.label.to_string(),
-                team: out.team,
-                stats: out.stats,
-                trials: out.trials,
+                team,
+                stats,
+                trials,
                 gaps,
-                total_runs: out.total_runs,
+                total_runs: lane_runs,
             });
         }
     }
 
     TargetResult { lanes, total_runs }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn load_gd() -> GameData {
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push("offline/data/game_data.json");
+        let bytes = std::fs::read(&p).expect("offline/data/game_data.json must exist");
+        GameData::from_json_bytes(&bytes).expect("parse game_data.json")
+    }
+
+    fn make_entry(uid: &str, id: i32, level: i32, rank: u8, shiny: bool) -> PoolEntry {
+        PoolEntry {
+            mon: MonInput {
+                uid: uid.to_string(),
+                id,
+                level,
+                xp: 0,
+                rank,
+                shiny,
+                taste: None,
+                ban: Vec::new(),
+            },
+            source_uid: None,
+            away: false,
+            tag: None,
+            heuristic: 0.0,
+        }
+    }
+
+    fn make_fight(key: &str, kind: &str, id: i32, foe: i32, reg: &str, tier: u8) -> FightSpec {
+        serde_json::from_value(serde_json::json!({
+            "key": key,
+            "kind": kind,
+            "id": id,
+            "foe": foe,
+            "reg": reg,
+            "tier": tier,
+            "chroma": 0,
+            "step": tier,
+            "ch": 0,
+            "from": 0
+        }))
+        .expect("valid FightSpec")
+    }
+
+    #[test]
+    fn target_pool_respects_lane_rank_cap_skips_owned_mega_and_dedups_source() {
+        let gd = load_gd();
+        let fight = make_fight("legmega:77191:7", "legmega", 77191, 77191, "kalos", 1);
+        let box_mons = vec![
+            // Two shiny Metagross (R0 and R2): upgrade to R2 should keep R2 owned / not R0->R2;
+            // in hard (R3), upgrade to R3 must pick R2 (box_mg2) over R0 (box_mg0).
+            make_entry("box_mg0", 376, 80, 0, true),
+            make_entry("box_mg2", 376, 80, 2, true),
+            // Already own Mega Lucario (74481) + base Lucario (448): must NOT generate mega upgrade for 74481.
+            make_entry("box_luc", 448, 100, 0, false),
+            make_entry("box_mluc", 74481, 100, 0, false),
+            // Own Aggron (306) without Mega Aggron (73061): Mega in easy must keep real rank (R0).
+            make_entry("box_agg", 306, 90, 0, true),
+        ];
+
+        let easy = LaneSpec {
+            key: "easy",
+            label: "常规目标",
+            rank_cap: 0,
+            max_stone_tier: 3,
+            allow_new_legends: false,
+            allow_shiny_mega: false,
+            pool_cap: 200,
+            upgrade_reserve: 80,
+        };
+        let easy_pool = build_target_pool(&fight, &box_mons, &easy, &gd);
+        // No rank upgrade above source rank (or 0 for catch) in easy.
+        for e in &easy_pool {
+            let tag = e.tag.as_deref().unwrap_or("");
+            assert!(
+                !tag.starts_with("rank:") && !tag.starts_with("mega:r"),
+                "easy lane must not generate rank-up tag, got {} tag {:?}",
+                e.mon.uid,
+                e.tag
+            );
+            if tag == "catch" || tag == "catch_shiny_mega" {
+                assert_eq!(e.mon.rank, 0);
+            }
+            // Owned Mega Lucario must not have a new mega upgrade generated.
+            if e.mon.id == 74481 {
+                assert_ne!(tag, "mega");
+                assert!(!tag.starts_with("mega:r"));
+            }
+        }
+        // Mega Aggron upgrade keeps R0 and tag "mega".
+        let magg = easy_pool
+            .iter()
+            .find(|e| e.mon.id == 73061 && e.tag.as_deref() == Some("mega"))
+            .expect("expected Mega Aggron upgrade");
+        assert_eq!(magg.mon.rank, 0);
+
+        let hard = LaneSpec {
+            key: "hard",
+            label: "高阶目标",
+            rank_cap: 3,
+            max_stone_tier: 3,
+            allow_new_legends: false,
+            allow_shiny_mega: false,
+            pool_cap: 400,
+            upgrade_reserve: 120,
+        };
+        let hard_pool = build_target_pool(&fight, &box_mons, &hard, &gd);
+        let mg_ups: Vec<_> = hard_pool
+            .iter()
+            .filter(|e| e.mon.id == 376 && e.mon.shiny && e.tag.as_deref() == Some("rank:3"))
+            .collect();
+        assert_eq!(mg_ups.len(), 1, "must deduplicate same (id, shiny, rank) upgrade");
+        assert_eq!(
+            mg_ups[0].source_uid.as_deref(),
+            Some("box_mg2"),
+            "must pick highest-orig-rank (lowest-cost) source"
+        );
+    }
+
+    #[test]
+    fn prune_reverts_unnecessary_rank_up_when_owned_already_meets_target() {
+        let gd = load_gd();
+        let fight = make_fight("zone:144", "zone", 144, 144, "kanto", 0);
+        let ids = [483, 376, 462, 530, 208, 437];
+        let mut owned_by_uid = HashMap::new();
+        let mut owned_list = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            let uid = format!("box_m{}", i);
+            let mut e = make_entry(&uid, *id, 100, 0, false);
+            e.source_uid = Some(uid.clone());
+            e.tag = Some("owned".to_string());
+            owned_by_uid.insert(uid, e.clone());
+            owned_list.push(e);
+        }
+
+        // Upgrade slot 0 (Dialga) from R0 to R3 unnecessarily.
+        let mut team = owned_list.clone();
+        team[0].mon.uid = "up:box_m0:r3".to_string();
+        team[0].mon.rank = 3;
+        team[0].tag = Some("rank:3".to_string());
+
+        let mi = team_mon_inputs(&team);
+        let (stats, trials) = eval_team_seeds(&fight, &mi, 1000, 20, &gd);
+        assert!(meets_target_rate(&stats), "upgraded baseline should win >= 90%, got {}/{}", stats.wins, stats.n);
+
+        let (pruned, pstats, _ptrials, extra) = prune_target_team(
+            &fight,
+            team,
+            stats,
+            trials,
+            &owned_by_uid,
+            &owned_list,
+            20,
+            &gd,
+        );
+        assert!(extra > 0);
+        assert!(meets_target_rate(&pstats));
+        assert_eq!(pruned[0].tag.as_deref(), Some("owned"));
+        assert_eq!(pruned[0].mon.rank, 0);
+    }
 }

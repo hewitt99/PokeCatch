@@ -7,7 +7,7 @@ import { assertChinese, injectScript, loadPack } from './i18n.mjs';
 const root = new URL('../../', import.meta.url);
 // The native WorldBoss and DayFile test sources require literal localhost.
 const origin = 'http://localhost';
-const extension = ['chance', 'bridge', 'place', 'team', 'fights', 'candy-run', 'sim', 'target', 'recommend'];
+const extension = ['chance', 'bridge', 'place', 'team', 'fights', 'candy-run', 'underground-run', 'sim', 'target', 'recommend'];
 const modules = new Set(['job', 'scenarios', 'box', 'state', 'adapter']);
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 

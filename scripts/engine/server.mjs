@@ -15,9 +15,10 @@ const staticFiles = new Map([
   ['/data/game_data.json', ['data/game_data.json', 'application/json; charset=utf-8']],
 ]);
 
-/** Shared BOX parser lives next to this server module (scripts/engine/box.mjs). */
+/** Shared scripts live next to this server module. */
 const sharedScripts = new Map([
   ['/js/box.mjs', [new URL('./box.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/js/substitute.mjs', [new URL('./substitute.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
 ]);
 
 async function body(req) {

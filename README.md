@@ -11,8 +11,9 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 ### 1. 离线网页（两栏 WASM · 可选 BOX 导入）
 
 - **两栏结构**（左 `01 挑战设置` | 右 `02 历史结果`）：无需后台 Chromium，页面加载本机 `pokecatch_wasm_bg.wasm` + `game_data.json` 后按本机 CPU 核心数拉起 Web Worker 并发池。
-- **三种模式**：**全图鉴推荐**（可不导入盒子，假想满级找最低稳赢等阶）、**盒内配对**（只搜已导入 BOX 中符合本场资格的个体）、**提升目标**（四档假想养成，列出升阶 / 超级进化 / 捕捉缺口，定稿 ≥90% 标达标）。导入格式与 CLI 相同：Markdown `## BOX` 八列表，支持文件 / 拖入 / 粘贴，本地缓存盒子原文。
-- **形态标识与变体禁用**：结果卡区分 `异色` / `Mega` / `异色Mega`；推荐模式下点击精灵按 `(id, 异色)` 精确禁用，不连带同基种普通形态。支持**快速（定稿 200 局）**与**深度（定稿 1000 局 + Beam + 2-swap）**；可随时「■ 停止」；最多保留 20 条历史并导出 JSON。
+- **玩法 chip 点选**（非下拉）：全部 / 传说 / … / 地下通道；模式与档位沿用 segment 按钮。不上 CDN UI 框架，本地 CSS。
+- **模式**：**全图鉴推荐**、**盒内配对**、**提升目标**；地下另有 **多通道配队**（多选至多 4 主题 → 互斥 3 人队，优化传说晶洞期望合计）。导入格式与 CLI 相同：Markdown `## BOX` 八列表。
+- **形态标识与变体禁用**：结果卡区分 `异色` / `Mega` / `异色Mega`；推荐模式下点击精灵按 `(id, 异色)` 精确禁用。支持**快速 / 深度**档；可停止；最多 20 条历史。
 
 ### 2. Node CLI（保留完整 BOX 导入、四种模式与活动快照）
 
@@ -35,11 +36,12 @@ npm run engine -- --fight zone:150 --team 581,156,179,357,321,12 --level max --w
 npm run engine -- --fight zone:150 --mode search --level real --out /tmp/pokecatch-result.json
 npm run engine -- --fight zone:150 --mode recommend --tier fast --exclude 49316,72081  # 禁该 id 的普通+异色，不连带基种
 npm run engine -- --fight zone:150 --mode recommend --tier deep
+npm run engine -- --fight underground:multi --themes flooded,volcanic,crystal,dark --mode multi --tier parity --box box.txt --json
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
 npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --seeds 16 --json
 ```
 
-示例行号只适用于本次样本。活动 JSON 取目录中该场次的 `template` 对象，单独另存；原始盖欧卡 `:7` 捕捉、`:1`–`:5` 精英、`:6` 异色。胜率只计击倒，不含捕获球。世界首领护盾看伤害，糖果看深度。`--extra 120` 另跑手选队复核，不改变定稿；`--json` 输出结构化结果，`--out` 不覆盖已有文件。不要提交个人快照或结果。
+示例行号只适用于本次样本。活动 JSON 取目录中该场次的 `template` 对象，单独另存；原始盖欧卡 `:7` 捕捉、`:1`–`:5` 精英、`:6` 异色。胜率只计击倒，不含捕获球。世界首领护盾看伤害，糖果与地下通道看期望深度（地下另含晶洞期望、练度升阶与**多通道互斥配队**）。`--extra 120` 另跑手选队复核，不改变定稿；`--json` 输出结构化结果，`--out` 不覆盖已有文件。不要提交个人快照或结果。
 
 默认优先 `app.0858e68d80.js`，离线 UI 与场次目录使用本机简体包（`zh-Hans`）；缺包不可用。Rust WASM 引擎已通过 `npm run wasm:parity`（Phase 1 + Phase 2 + Phase 3 练级 XP 全 17 场景 **701/701 逐种子 0 偏差**对拍原生 `Game.sandbox`），详见 [PRD 验收记录](docs/PRD.md)。
 
@@ -69,7 +71,7 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 | --- | --- |
 | 传说 | 已解锁且未捕获的 legend zone / 精英传说 |
 | 联盟 | 剧情四天王/冠军 + 精英联盟 |
-| 活动 | **周二传说超级团体战**与天气窗**超级团体战**：胜率 / **找阵容**（盒内）/ **推荐**（全图鉴，可禁精灵重推）/ 目标；世界首领、今日闪光团体战；**糖果工厂**深度 / 找阵容。掉落看「超级石」 |
+| 活动 | **周二传说超级团体战**与天气窗**超级团体战**：胜率 / **找阵容**（盒内）/ **推荐**（全图鉴，可禁精灵重推）/ 目标；世界首领、今日闪光团体战；**糖果工厂**深度 / 找阵容；**地下通道**深度 / 找阵容 / 练度（期望层与晶洞期望，假想升等阶）。掉落看「超级石」 |
 | 练级 | 读当前队伍，按整体经验效率推荐刷哪、带几只 |
 | 闪光 | 野外下一闪序号（自然 / 星桃）；化石批次也在本页 |
 | 超级石 | 野外 / 定点掉落与 ETA；超级团体战掉落。窗口内可「看胜率」跳活动 |
@@ -107,10 +109,11 @@ PCWR_OFFLINE_TEST=1 npm test
 4. 收集：分区收录缺口与 ✨×2 文案
 5. 传说 / 练级：胜率与练级仍可用
 6. 活动：超级团体战天气窗内出现卡片；「胜率 / 找阵容 / 推荐 / 目标」用当前 6 人队（找阵容=盒内；推荐=全图鉴稳赢最低等阶）
-7. 活动：顶部 pill 可筛开放中 / 已捕获 / 糖果等；卡头显示状态徽标与缓存胜率或期望层；糖果工厂「深度 / 找阵容」且不改真存档 `S.candy`
-8. 活动：巴黎时区周二、卡洛斯已解锁时出现「传说超级团体战」卡；按当前步骤（捕捉 / 精英 / 异色）算「胜率 / 找阵容 / 推荐 / 目标」（`zone:` 队 + 精英规则），不算球概率。找阵容/目标按盒子不同练度搜，计算会明显变慢；0% 或报错时卡片上有进度和诊断原文
-9. 任意可挑战场次点「推荐」：等阶由低到高，稳赢最低档即停；结果 Tab 显示缺口；可按 `(id, 异色)` 精确禁精灵后「按禁用重推」
-10. 开启 `localStorage.setItem('pcwr-debug','1')` 刷新，控制台执行 `await window.__pcwrWasm.status()` 与 `await window.__pcwrWasm.dumpReport()`：确认 Worker 核数、BUILD 匹配且战斗/练级每条 RPC 均走 `pokecatch_wasm`、无沙箱回退、点击「停止」即时中断恢复
+7. 活动：顶部 pill 可筛开放中 / 已捕获 / 糖果 / 地下等；卡头显示状态徽标与缓存胜率或期望层；糖果工厂「深度 / 找阵容」且不改真存档 `S.candy`
+8. 活动：已解锁地下通道时出现卡；「深度 / 阵容/练度」展示期望层、到达率、晶洞期望与假想升等阶建议；试跑前后 `S.under` 与探险次数不变
+9. 活动：巴黎时区周二、卡洛斯已解锁时出现「传说超级团体战」卡；按当前步骤（捕捉 / 精英 / 异色）算「胜率 / 找阵容 / 推荐 / 目标」（`zone:` 队 + 精英规则），不算球概率。找阵容/目标按盒子不同练度搜，计算会明显变慢；0% 或报错时卡片上有进度和诊断原文
+10. 任意可挑战场次点「推荐」：等阶由低到高，稳赢最低档即停；结果 Tab 显示缺口；可按 `(id, 异色)` 精确禁精灵后「按禁用重推」
+11. 开启 `localStorage.setItem('pcwr-debug','1')` 刷新，控制台执行 `await window.__pcwrWasm.status()` 与 `await window.__pcwrWasm.dumpReport()`：确认 Worker 核数、BUILD 匹配且战斗/练级每条 RPC 均走 `pokecatch_wasm`、无沙箱回退、点击「停止」即时中断恢复
 
 ## 结构
 
@@ -121,7 +124,7 @@ extension/
   content/early.js · boot.js · wasm-bridge.js (ISOLATED Worker 池 + BUILD 门禁)
   wasm/               # pokecatch_wasm.js · pokecatch_wasm_bg.wasm · game_data.json（npm run ext:wasm 同步）
   src/bridge.js · team.js · fights.js · wasm-adapter.js · wasm-host.js · wasm-worker.js
-  src/candy-run.js · sim.js · train.js · target.js · recommend.js
+  src/candy-run.js · underground-run.js · sim.js · train.js · target.js · recommend.js
   src/ui.js · ui-predict.js · cache.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
 docs/PRD.md

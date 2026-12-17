@@ -269,6 +269,20 @@
         return PCWR.wasmAdapter.candyChanceToUi(fight, uids, resp);
       }
 
+      if (fight.kind === 'underground') {
+        const UNDER_RUNS = 40;
+        onProgress({ runs: 0, total: UNDER_RUNS, label: 'WASM 推演地下通道深度（40 跑）…' });
+        const resp = await call({
+          op: 'underground_trials',
+          fight: spec,
+          team: inputs,
+          seeds: seq(1000, UNDER_RUNS),
+        });
+        if (job.stop) throw new Error('stopped');
+        onProgress({ runs: UNDER_RUNS, total: UNDER_RUNS, label: '完成' });
+        return PCWR.wasmAdapter.underChanceToUi(fight, uids, resp);
+      }
+
       onProgress({ runs: 0, total: FINAL_RUNS, label: `WASM 胜率试跑（${FINAL_RUNS} 局）…` });
       const resp = await call({
         op: 'run_trials',
@@ -409,6 +423,47 @@
         });
       }
 
+      if (fight.kind === 'underground') {
+        const UNDER_RUNS = 40;
+        onProgress({ runs: 0, total: 2, label: 'WASM 评估当前地下通道阵容…' });
+        const nowUnder = inputs.length
+          ? await call({
+              op: 'underground_trials',
+              fight: spec,
+              team: inputs,
+              seeds: seq(1000, UNDER_RUNS),
+            })
+          : null;
+        if (job.stop) throw new Error('stopped');
+        onProgress({ runs: 1, total: 2, label: 'WASM 盒内推导地下通道阵容 / 练度…' });
+        const availResp = await call({
+          op: 'search_box',
+          fight: spec,
+          box_mons: boxMons,
+          current_team: currentEntries,
+          tier: 'parity',
+          force_max_level: true,
+        });
+        if (job.stop) throw new Error('stopped');
+        let finalResp = availResp;
+        const availUnder = availResp?.under_depth || null;
+        if (
+          nowUnder &&
+          (!availUnder || (nowUnder.mean_floor || 0) > (availUnder.mean_floor || 0))
+        ) {
+          finalResp = {
+            ...availResp,
+            available: { team: currentEntries },
+            under_depth: nowUnder,
+            under_rank_tips: availResp?.under_rank_tips || [],
+          };
+        }
+        onProgress({ runs: 2, total: 2, label: '完成' });
+        return PCWR.wasmAdapter.searchBoxToUi(fight, uids, finalResp, {
+          nowUnder,
+        });
+      }
+
       onProgress({ runs: 0, total: FINAL_RUNS, label: 'WASM 盒内推导（初筛 / 确认 / 定稿 60 局）…' });
       const resp = await call({
         op: 'search_box',
@@ -428,6 +483,9 @@
   async function searchTarget(fight, opts = {}) {
     if (fight?.kind === 'candy') {
       return { skip: true, reason: '糖果工厂不设胜率目标，请用「深度 / 找阵容」' };
+    }
+    if (fight?.kind === 'underground') {
+      return { skip: true, reason: '地下通道不设胜率目标，请用「深度 / 阵容/练度」' };
     }
     if (fight?.kind === 'wb' && fight.st?.phase === 'shield') {
       return { skip: true, reason: '世界首领护盾阶段按伤害结算，不设胜率目标' };
@@ -456,6 +514,9 @@
   async function searchRecommend(fight, opts = {}) {
     if (fight?.kind === 'candy') {
       return { skip: true, reason: '糖果工厂不跑全图鉴推荐，请用「深度 / 找阵容」' };
+    }
+    if (fight?.kind === 'underground') {
+      return { skip: true, reason: '地下通道不跑全图鉴推荐，请用「深度 / 阵容 / 练度」' };
     }
     if (fight?.kind === 'wb' && fight.st?.phase === 'shield') {
       return { skip: true, reason: '世界首领护盾阶段不跑全图鉴推荐' };

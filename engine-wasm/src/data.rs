@@ -456,6 +456,119 @@ pub struct BattleConfig {
 }
 
 #[derive(Clone, Debug)]
+pub struct UnderTheme {
+    pub key: String,
+    pub name: String,
+    pub types: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnderConfig {
+    pub team: usize,
+    pub lv0: i32,
+    pub step: f64,
+    pub floors: i32,
+    pub camp: f64,
+    pub guard_every: i32,
+    pub guard_mult: f64,
+    pub guard_pool: usize,
+    pub over: f64,
+    pub deep_from: i32,
+    pub deep_over: f64,
+    pub deep2_from: i32,
+    pub deep2_over: f64,
+    pub foe_ranks_from: i32,
+    pub foe_ranks_every: i32,
+    pub foe_ranks_after: f64,
+    pub rank_max: u8,
+    pub extra_from: i32,
+    pub extra_to: i32,
+    pub extra_max: f64,
+    pub loot_mult: f64,
+    pub wall_rolls: i32,
+    pub guard_rolls: i32,
+    pub bands: Vec<i32>,
+    /// Per loot item: (kind geode tier or -1, guard_only, weights[band])
+    pub geode_items: Vec<(u8, bool, Vec<f64>)>,
+    pub other_wall_w: Vec<f64>,
+    pub other_guard_w: Vec<f64>,
+    pub start_floors: Vec<i32>,
+    pub start_bonus: std::collections::HashMap<i32, f64>,
+    pub themes: Vec<UnderTheme>,
+}
+
+impl UnderConfig {
+    pub fn band_of(&self, floor: i32) -> usize {
+        let mut b = 0usize;
+        for (i, &th) in self.bands.iter().enumerate() {
+            if floor >= th {
+                b = i;
+            }
+        }
+        b
+    }
+
+    /// Returns ([geode0..4 weights], total weight) for wall or guard rolls.
+    pub fn geode_weights(&self, band: usize, guard: bool) -> ([f64; 5], f64) {
+        let mut geo = [0.0; 5];
+        // Wall: all items with w>0; Guard: only guard:true items
+        let mut sum = if guard {
+            self.other_guard_w.get(band).copied().unwrap_or(0.0)
+        } else {
+            self.other_wall_w.get(band).copied().unwrap_or(0.0)
+        };
+        for (tier, guard_only, ws) in &self.geode_items {
+            if guard && !*guard_only {
+                continue;
+            }
+            let w = ws.get(band).copied().unwrap_or(0.0);
+            if w > 0.0 {
+                geo[*tier as usize] = w;
+                sum += w;
+            }
+        }
+        (geo, sum)
+    }
+}
+
+impl Default for UnderConfig {
+    fn default() -> Self {
+        Self {
+            team: 3,
+            lv0: 30,
+            step: 0.7,
+            floors: 1000,
+            camp: 0.17,
+            guard_every: 10,
+            guard_mult: 2.0,
+            guard_pool: 10,
+            over: 0.007,
+            deep_from: 200,
+            deep_over: 0.002,
+            deep2_from: 250,
+            deep2_over: 0.003,
+            foe_ranks_from: 100,
+            foe_ranks_every: 50,
+            foe_ranks_after: 0.01,
+            rank_max: 5,
+            extra_from: 250,
+            extra_to: 400,
+            extra_max: 2.0,
+            loot_mult: 1.2,
+            wall_rolls: 2,
+            guard_rolls: 2,
+            bands: vec![1, 25, 50, 75, 100, 150, 200],
+            geode_items: Vec::new(),
+            other_wall_w: vec![0.0; 7],
+            other_guard_w: vec![0.0; 7],
+            start_floors: vec![25, 50, 75, 100, 150],
+            start_bonus: std::collections::HashMap::new(),
+            themes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct GameData {
     pub file: String,
     pub sha256: String,
@@ -491,6 +604,7 @@ pub struct GameData {
     pub candy_trainer_classes: Vec<(bool, bool)>, // (is_female, is_duo)
     pub trainer_names_len: usize,
     pub trainer_names_f_len: usize,
+    pub under: UnderConfig,
 }
 
 impl GameData {
@@ -708,6 +822,7 @@ impl GameData {
 
         // Parse BattleConfig
         let cfg = parse_battle_config(c, &type_by_name);
+        let under = parse_under_config(c, &type_by_name);
 
         // Evolutions
         let mut evolutions: HashMap<i32, Vec<EvoEdge>> = HashMap::new();
@@ -1057,6 +1172,7 @@ impl GameData {
             candy_trainer_classes,
             trainer_names_len,
             trainer_names_f_len,
+            under,
         })
     }
 
@@ -1729,5 +1845,106 @@ fn parse_battle_config(c: &serde_json::Value, type_by_name: &HashMap<String, u8>
         candy_over_after: c["CANDY_RUN"]["OVER_AFTER"].as_f64().unwrap_or(0.04),
         candy_camp: c["CANDY_RUN"]["CAMP"].as_i64().unwrap_or(5) as i32,
         candy_step: c["CANDY_RUN"]["STEP"].as_i64().unwrap_or(5) as i32,
+    }
+}
+
+fn parse_under_config(c: &serde_json::Value, type_by_name: &HashMap<String, u8>) -> UnderConfig {
+    let u = &c["UNDERGROUND"];
+    let mut themes = Vec::new();
+    if let Some(arr) = u["THEMES"].as_array() {
+        for t in arr {
+            let key = t["key"].as_str().unwrap_or("").to_string();
+            let name = t["name"].as_str().unwrap_or("").to_string();
+            let types = t["types"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| {
+                            let s = v.as_str()?;
+                            type_by_name.get(s).copied()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !key.is_empty() {
+                themes.push(UnderTheme { key, name, types });
+            }
+        }
+    }
+    let bands = u["LOOT"]["BANDS"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_i64().map(|x| x as i32)).collect())
+        .unwrap_or_else(|| vec![1, 25, 50, 75, 100, 150, 200]);
+    let n_bands = bands.len().max(1);
+    let mut geode_items = Vec::new();
+    let mut other_wall_w = vec![0.0; n_bands];
+    let mut other_guard_w = vec![0.0; n_bands];
+    if let Some(items) = u["LOOT"]["ITEMS"].as_array() {
+        for it in items {
+            let w = it["w"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let guard = it["guard"].as_bool().unwrap_or(false);
+            let kind = it["kind"].as_str().unwrap_or("");
+            if kind == "geode" {
+                let tier = it["tier"].as_u64().unwrap_or(0) as u8;
+                geode_items.push((tier.min(4), guard, w));
+            } else {
+                for b in 0..n_bands {
+                    let wv = w.get(b).copied().unwrap_or(0.0);
+                    if wv <= 0.0 {
+                        continue;
+                    }
+                    other_wall_w[b] += wv;
+                    if guard {
+                        other_guard_w[b] += wv;
+                    }
+                }
+            }
+        }
+    }
+    let mut start_bonus = HashMap::new();
+    if let Some(obj) = u["START_BONUS"].as_object() {
+        for (k, v) in obj {
+            if let (Ok(floor), Some(mult)) = (k.parse::<i32>(), v.as_f64()) {
+                start_bonus.insert(floor, mult);
+            }
+        }
+    }
+    UnderConfig {
+        team: u["TEAM"].as_u64().unwrap_or(3) as usize,
+        lv0: u["LV0"].as_i64().unwrap_or(30) as i32,
+        step: u["STEP"].as_f64().unwrap_or(0.7),
+        floors: u["FLOORS"].as_i64().unwrap_or(1000) as i32,
+        camp: u["CAMP"].as_f64().unwrap_or(0.17),
+        guard_every: u["GUARD_EVERY"].as_i64().unwrap_or(10) as i32,
+        guard_mult: u["GUARD_MULT"].as_f64().unwrap_or(2.0),
+        guard_pool: u["GUARD_POOL"].as_u64().unwrap_or(10) as usize,
+        over: u["OVER"].as_f64().unwrap_or(0.007),
+        deep_from: u["DEEP_FROM"].as_i64().unwrap_or(200) as i32,
+        deep_over: u["DEEP_OVER"].as_f64().unwrap_or(0.002),
+        deep2_from: u["DEEP2_FROM"].as_i64().unwrap_or(250) as i32,
+        deep2_over: u["DEEP2_OVER"].as_f64().unwrap_or(0.003),
+        foe_ranks_from: u["FOE_RANKS"]["FROM"].as_i64().unwrap_or(100) as i32,
+        foe_ranks_every: u["FOE_RANKS"]["EVERY"].as_i64().unwrap_or(50) as i32,
+        foe_ranks_after: u["FOE_RANKS"]["AFTER"].as_f64().unwrap_or(0.01),
+        rank_max: u["RANK_MAX"].as_u64().unwrap_or(5) as u8,
+        extra_from: u["EXTRA_FIGHTS"]["FROM"].as_i64().unwrap_or(250) as i32,
+        extra_to: u["EXTRA_FIGHTS"]["TO"].as_i64().unwrap_or(400) as i32,
+        extra_max: u["EXTRA_FIGHTS"]["MAX"].as_f64().unwrap_or(2.0),
+        loot_mult: u["LOOT_MULT"].as_f64().unwrap_or(1.2),
+        wall_rolls: u["LOOT"]["WALL_ROLLS"].as_i64().unwrap_or(2) as i32,
+        guard_rolls: u["LOOT"]["GUARD_ROLLS"].as_i64().unwrap_or(2) as i32,
+        bands,
+        geode_items,
+        other_wall_w,
+        other_guard_w,
+        start_floors: u["START_FLOORS"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_i64().map(|x| x as i32)).collect())
+            .unwrap_or_else(|| vec![25, 50, 75, 100, 150]),
+        start_bonus,
+        themes,
     }
 }

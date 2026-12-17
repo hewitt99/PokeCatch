@@ -83,6 +83,31 @@
     }
   }
 
+  function underDigest(fight) {
+    if (fight?.kind !== 'underground') return '';
+    try {
+      const theme = fight.theme || fight.under_theme || '';
+      const start = +fight.start || +fight.under_start || 1;
+      const best = +fight.best || +fight.under_best || 0;
+      // Box ranks matter for depth / tips — include a short held-rank snapshot.
+      let ranks = '';
+      try {
+        const S = PCWR.bridge.ns()?.Game?.S;
+        const uids = S?.eventTeams?.underground || [];
+        ranks = uids
+          .map((u) => {
+            const m = (S?.mons || []).find((x) => x?.uid === u);
+            return m ? `${m.id}:r${m.rank || 0}` : '';
+          })
+          .filter(Boolean)
+          .join(',');
+      } catch {}
+      return `under:${theme}:${start}:${best}:${ranks}`;
+    } catch {
+      return 'under:0';
+    }
+  }
+
   function heldUids(fight) {
     try {
       return (PCWR.team.heldUids?.(fight) || []).join(',');
@@ -93,16 +118,18 @@
 
   function fpChance(fight) {
     const candy = candyDigest(fight);
+    const under = underDigest(fight);
     return `c|${buildTag()}|${fight?.key || ''}|${heldUids(fight)}${
       candy ? `|${candy}` : ''
-    }`;
+    }${under ? `|${under}` : ''}`;
   }
 
   function fpBest(fight) {
     const candy = candyDigest(fight);
+    const under = underDigest(fight);
     return `b|${buildTag()}|${fight?.key || ''}|${hashIds(ownedSpeciesIds())}${
       candy ? `|${candy}` : ''
-    }`;
+    }${under ? `|${under}` : ''}`;
   }
 
   function fpTarget(fight) {

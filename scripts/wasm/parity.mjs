@@ -491,6 +491,178 @@ async function runPhase2Parity(page, wasm, gameData, seeds) {
     }
   }
 
+  // 4. Underground expedition (probe reach + depth floors)
+  const underFight =
+    gameData.fights.find((f) => f.kind === 'underground' && f.key?.includes('volcanic')) ||
+    gameData.fights.find((f) => f.kind === 'underground');
+  if (underFight) {
+    const underTeam = [
+      { uid: 'u1', id: 130, level: 100, rank: 2, shiny: true },
+      { uid: 'u2', id: 248, level: 100, rank: 2, shiny: true },
+      { uid: 'u3', id: 483, level: 100, rank: 3, shiny: false },
+    ];
+    const underSeeds = seeds.slice(0, 6);
+    const probeFloor = 160;
+
+    const oracleUnder = await page.evaluate(
+      async ({ fight, team, underSeeds, probeFloor }) => {
+        const N = window.__pcwrNS;
+        const G = N.Game;
+        const A = N.Adventure;
+        const base = G.freshState();
+        base.muted = true;
+        base.road = null;
+        base.trainer = { name: 'BOX' };
+        base.mons = team.map((m) => ({
+          uid: m.uid,
+          id: m.id,
+          level: m.level,
+          xp: 0,
+          rank: m.rank || 0,
+          shiny: !!m.shiny,
+          caughtAt: 1,
+          reg: G.regionOfDex(m.id),
+        }));
+        base.team = team.map((m) => m.uid);
+        G.sandbox(base, () => {
+          A.ensure();
+        });
+
+        const pf = {
+          ...fight,
+          theme: fight.theme || fight.key?.split(':')[1] || 'volcanic',
+          start: fight.template?.start || 150,
+          under_start: fight.template?.start || 150,
+        };
+        const uids = team.map((m) => m.uid);
+        const t0 = performance.now();
+        const floorTrials = [];
+        for (const s of underSeeds) {
+          const st = PCWR.undergroundRun.prepareState(base, uids);
+          const r = await PCWR.undergroundRun.trialUnderFloor(pf, st, s, uids, probeFloor);
+          floorTrials.push({
+            seed: s,
+            win: !!r.win,
+            prog: Number(r.prog || 0),
+            steps: Number(r.steps || 0),
+            floor: Number(r.floor || 0),
+          });
+        }
+        const floorMs = performance.now() - t0;
+
+        const depthSeeds = underSeeds.slice(0, 4);
+        const t1 = performance.now();
+        const depthTrials = [];
+        for (const s of depthSeeds) {
+          const st = PCWR.undergroundRun.prepareState(base, uids);
+          const r = await PCWR.undergroundRun.trialUnderRun(pf, st, s, uids);
+          depthTrials.push({
+            seed: s,
+            floor: Number(r.floor || 0),
+            wipe: !!r.wipe,
+            steps: Number(r.steps || 0),
+          });
+        }
+        const depthMs = performance.now() - t1;
+        return {
+          pf,
+          floorTrials,
+          floorMs,
+          depthTrials,
+          depthMs,
+          depthSeeds,
+        };
+      },
+      { fight: underFight, team: underTeam, underSeeds, probeFloor },
+    );
+
+    // freshState has no regionDone → game pool cap is 151 (matches Underground `Z`)
+    const underSpec = {
+      key: underFight.key,
+      kind: 'underground',
+      under_theme: oracleUnder.pf.theme,
+      under_start: oracleUnder.pf.start || 150,
+      under_best: 179,
+      under_dex_max: 151,
+      under_max_floor: 300,
+      under_force_max_level: true,
+    };
+
+    const tf0 = performance.now();
+    const wasmFloor = JSON.parse(
+      wasm.call_json(
+        JSON.stringify({
+          op: 'underground_floor_trials',
+          fight: underSpec,
+          team: underTeam,
+          floor: probeFloor,
+          seeds: underSeeds,
+        }),
+      ),
+    );
+    const wfMs = performance.now() - tf0;
+    let fmm = 0;
+    let fDiff = null;
+    for (let i = 0; i < underSeeds.length; i++) {
+      const o = oracleUnder.floorTrials[i];
+      const w = wasmFloor.trials[i];
+      if (o.win !== w.win) {
+        fmm++;
+        if (!fDiff) fDiff = { seed: underSeeds[i], oracle: o, wasm: w };
+      }
+    }
+    totalChecks += underSeeds.length;
+    totalMismatch += fmm;
+    console.log(
+      `[${fmm === 0 ? 'PASS' : 'DIFF'}] ${'under:probe (floor 160)'.padEnd(34)} oracle=${oracleUnder.floorTrials.filter((t) => t.win).length}/${underSeeds.length} (${oracleUnder.floorMs.toFixed(1)}ms)  wasm=${wasmFloor.wins}/${underSeeds.length} (${wfMs.toFixed(2)}ms)  mismatch=${fmm}`,
+    );
+    if (fDiff) console.log('   first diff:', JSON.stringify(fDiff));
+
+    const td0 = performance.now();
+    const wasmDepth = JSON.parse(
+      wasm.call_json(
+        JSON.stringify({
+          op: 'underground_trials',
+          fight: underSpec,
+          team: underTeam,
+          seeds: oracleUnder.depthSeeds,
+        }),
+      ),
+    );
+    const wdMs = performance.now() - td0;
+    let dmm = 0;
+    let dDiff = null;
+    for (let i = 0; i < oracleUnder.depthSeeds.length; i++) {
+      const o = oracleUnder.depthTrials[i];
+      const w = wasmDepth.trials[i];
+      if (o.floor !== w.floor) {
+        dmm++;
+        if (!dDiff) dDiff = { seed: oracleUnder.depthSeeds[i], oracle: o, wasm: w };
+      }
+    }
+    totalChecks += oracleUnder.depthSeeds.length;
+    totalMismatch += dmm;
+    const oMean = (
+      oracleUnder.depthTrials.reduce((s, t) => s + t.floor, 0) / oracleUnder.depthTrials.length
+    ).toFixed(1);
+    console.log(
+      `[${dmm === 0 ? 'PASS' : 'DIFF'}] ${'under:depth'.padEnd(34)} oracle=F${oMean} (${oracleUnder.depthMs.toFixed(1)}ms)  wasm=F${wasmDepth.mean_floor.toFixed(1)} (${wdMs.toFixed(2)}ms)  mismatch=${dmm}`,
+    );
+    if (dDiff) {
+      console.log('   under depth pairs:');
+      for (let i = 0; i < oracleUnder.depthSeeds.length; i++) {
+        console.log(
+          '    ',
+          oracleUnder.depthSeeds[i],
+          'oracle=',
+          oracleUnder.depthTrials[i],
+          'wasm=',
+          wasmDepth.trials[i],
+        );
+      }
+    }
+  }
+
   return { totalChecks, totalMismatch };
 }
 

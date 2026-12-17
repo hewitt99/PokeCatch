@@ -402,6 +402,28 @@
           ),
         ),
       );
+    } else if (fight.kind === 'underground') {
+      spec.weather = null;
+      spec.is_night = false;
+      spec.under_theme = String(fight.theme || 'volcanic');
+      spec.under_start = Math.max(1, Math.floor(+(fight.start ?? 1)));
+      spec.under_best = Math.max(0, Math.floor(+(fight.best ?? fight.template?.best ?? 0)));
+      // Match game Underground `Z`: max dex among regionDone regions (min 151)
+      spec.under_dex_max = Math.max(
+        151,
+        Math.floor(
+          +(
+            fight.dexMax ||
+            fight.template?.dexMax ||
+            candyDexMax(N, S, 151)
+          ),
+        ),
+      );
+      spec.under_max_floor = Math.max(
+        1,
+        Math.floor(+(N?.CONFIG?.UNDERGROUND?.FLOORS || 1000)),
+      );
+      spec.under_force_max_level = true;
     } else if (fight.kind === 'wb') {
       const phase = fight.st?.phase || fight.phase || 'capture';
       spec.phase = phase;
@@ -535,6 +557,34 @@
     };
   }
 
+  function mapUnderRow(teamUids, summary, opts = {}) {
+    const away = opts.awayMap || new Map();
+    const meanFloor = Number(summary?.mean_floor ?? summary?.meanFloor ?? 0);
+    const r150 = Number(summary?.reach_150 ?? 0);
+    const r200 = Number(summary?.reach_200 ?? 0);
+    return {
+      uids: [...teamUids],
+      meanFloor: Math.round(meanFloor * 10) / 10,
+      p50: Number(summary?.p50 ?? 0),
+      reach: {
+        150: Math.round(r150 * 1000) / 10,
+        200: Math.round(r200 * 1000) / 10,
+      },
+      geodeLegend: Math.round(Number(summary?.geode_legend ?? 0) * 100) / 100,
+      geodeSupreme: Math.round(Number(summary?.geode_supreme ?? 0) * 1000) / 1000,
+      n: Number(summary?.runs ?? 0),
+      away: teamUids.map((u) => away.get(u) || null),
+      depth: Math.round(meanFloor * 10) / 10,
+    };
+  }
+
+  function underChanceToUi(fight, teamUids, wasmResp, opts = {}) {
+    return {
+      now: mapUnderRow(teamUids, wasmResp, { awayMap: opts.awayMap }),
+      rankTips: wasmResp?.under_rank_tips || opts.rankTips || [],
+    };
+  }
+
   /** Map `wb_shield` single-team response for `chanceOnly` (伤害) into `ui.js` shape. */
   function wbChanceToUi(fight, teamUids, wasmResp, opts = {}) {
     return {
@@ -575,6 +625,41 @@
         ownedDiffers,
         total: wb?.total_expected != null ? Math.round(Number(wb.total_expected)) : undefined,
         plans: teams.map((t) => mapWbRow((t.team || []).map((m) => m.uid), t, { awayMap: away })),
+      };
+    }
+
+    // Underground special branch
+    if (fight?.kind === 'underground') {
+      const ud = wasmResp?.under_depth || null;
+      const availUids = (wasmResp?.available?.team || []).map((e) => (e.mon || e).uid);
+      const nowRow = opts.nowUnder
+        ? mapUnderRow(nowUids, opts.nowUnder, { awayMap: away })
+        : null;
+      const availRow = availUids.length
+        ? mapUnderRow(availUids, ud, { awayMap: away })
+        : nowRow;
+      const sameAvail = !!(nowRow && availRow && sameTeamOrderless(nowRow.uids, availRow.uids));
+      const rankTips = (wasmResp?.under_rank_tips || []).map((t) => ({
+        uid: t.uid,
+        id: t.id,
+        name: PCWR.bridge?.monName?.(t.id) || `#${t.id}`,
+        fromRank: t.from_rank,
+        toRank: t.to_rank,
+        meanFloor: Math.round(Number(t.mean_floor || 0) * 10) / 10,
+        deltaFloor: Math.round(Number(t.delta_floor || 0) * 10) / 10,
+        geodeLegend: Math.round(Number(t.geode_legend || 0) * 100) / 100,
+        geodeSupreme: Math.round(Number(t.geode_supreme || 0) * 1000) / 1000,
+      }));
+      return {
+        dual: true,
+        now: nowRow,
+        available: availRow,
+        best: availRow,
+        owned: availRow,
+        sameAvail,
+        same: sameAvail,
+        ownedDiffers: false,
+        rankTips,
       };
     }
 
@@ -698,6 +783,16 @@
     if (tag === 'owned') return null;
     if (tag === 'mega') {
       return { id, name: monName(id, opts), mega: true, reason: shiny ? '异色超级进化' : '超级进化' };
+    }
+    if (tag && tag.startsWith('mega:r')) {
+      const r = tag.slice(6);
+      const label = rankLabel(r) || r;
+      return {
+        id,
+        name: monName(id, opts),
+        mega: true,
+        reason: shiny ? `异色超级进化并升至 ${label} 阶` : `超级进化并升至 ${label} 阶`,
+      };
     }
     if (tag && tag.startsWith('rank:')) {
       return { id, name: monName(id, opts), mega, reason: `升至 ${rankLabel(tag.slice(5)) || tag.slice(5)} 阶` };
@@ -852,6 +947,7 @@
     fightToSpec,
     chanceToUi,
     candyChanceToUi,
+    underChanceToUi,
     wbChanceToUi,
     searchBoxToUi,
     targetToUi,

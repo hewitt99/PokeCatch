@@ -63,8 +63,11 @@ test('BOX reads by header, preserves physical identity and never accumulates sta
   assert.deepEqual([doc.progress, doc.stones, doc.bonuses], [[], [], []]);
   assert.match(doc.warnings.join('\n'), /第 6 行.*口味强度未知/);
   assert.match(doc.warnings.join('\n'), /第 7 行.*口味强度未知/);
-  for (const key of ['外出', '解锁', '精英联盟', '传说精英', '周二', '超级石', '异色图鉴']) {
+  for (const key of ['外出', '精英联盟', '传说精英', '超级石', '异色图鉴']) {
     assert.ok(doc.warnings.some((s) => s.includes(key)), key);
+  }
+  for (const key of ['地区解锁', '周二传说超级团体战']) {
+    assert.ok(!doc.warnings.some((s) => s.includes(key)), key);
   }
   doc.rows[0].level = 99;
   assert.deepEqual(parseBoxDocument(text).rows[0], first);
@@ -91,7 +94,7 @@ ${mon}
 ### 周二传说超级团体战
 | 地区 | 编号 | 状态 | 进度 |
 | --- | --- | --- | --- |
-| 卡洛斯 | #382-P | 可挑战 | 0/5 |
+| 卡洛斯 | #382-P | 可挑战 | 0/5 · 待 1% 前置捕获 |
 ## ACHIEVEMENTS
 ### 外观
 ${header}
@@ -109,6 +112,7 @@ ${mon}
   const doc = parseBoxDocument(text);
   assert.equal(doc.total, 1);
   assert.deepEqual(doc.errors, []);
+  assert.deepEqual(doc.warnings, ['BOX 未提供外出状态，个体可用性未核实']);
   assert.deepEqual(doc.rows, parseBoxDocument(box).rows);
   assert.deepEqual(parseBox(text), parseBox(box));
   assert.deepEqual(doc.progress, [

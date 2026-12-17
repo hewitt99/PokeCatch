@@ -8,7 +8,11 @@ const help = `用法：npm run engine -- [选项]
   --inspect --box box.txt      查看导入诊断和个体行号
   --fight zone:150             指定场次；默认读取当前目录的 box.txt（recommend 可免 box）
   --team 12,156,179            按行号、box行号或唯一的 #编号 指定顺序
-  --mode manual|search|target|recommend|xp  有队伍默认手选，否则盒内推导；xp 跑练级经验试跑
+  --mode manual|search|target|recommend|multi|xp|substitute  有队伍默认手选，否则盒内推导；substitute(简写 sub) 做单槽位 R0–R5 平替试算
+  --slot 4                     substitute 模式要替换的槽位（1-based）
+  --with '#306:shiny'          substitute 模式替换精灵（支持 id[:shiny]、#编号、#306-M 或 box行号）
+  --ranks 0..5                 substitute 模式扫描等阶（默认 0..5，也支持 0,1,2）
+  --themes flooded,volcanic    地下多通道主题（至多 4；缺省取主题表前 4）；配合 --fight underground:multi
   --seeds 16                   xp 模式局数或种子列表（默认 16，即 200..215）
   --backend wasm|chromium      执行后端：默认 wasm（Rust WASM 多线程），可切 chromium 对照
   --tier parity|fast|deep      推演档位（wasm）：parity=60局 / fast=200局 / deep=1000局+深度搜索
@@ -37,7 +41,7 @@ function print(label, row) {
 async function main() {
   const { values: v } = parseArgs({ options: {
     ...Object.fromEntries(['help','list','inspect','json'].map(key => [key, { type: 'boolean' }])),
-    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds']
+    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks']
       .map(key => [key, { type: 'string' }])),
   } });
   if (v.help || !(v.fight || v.list || v.inspect)) return console.log(help);
@@ -52,7 +56,14 @@ async function main() {
   process.once('SIGINT', () => controller.abort(new Error('已取消')));
   const request = backend === 'chromium' ? createService() : createWasmService();
   const action = v.list ? 'info' : v.inspect ? 'import' : 'run';
-  const mode = v.mode === 'recommend' || v.exclude ? (v.mode || 'recommend') : v.mode;
+  const mode =
+    v.fight === 'underground:multi' || v.mode === 'multi' || v.mode === 'underground-multi'
+      ? 'multi'
+      : v.mode === 'sub' || v.mode === 'substitute'
+        ? 'substitute'
+        : v.mode === 'recommend' || v.exclude
+          ? (v.mode || 'recommend')
+          : v.mode;
   const level = v.level === '100' ? 'max' : v.level;
 
   let text;
@@ -61,6 +72,8 @@ async function main() {
       text = await readFile(v.box, 'utf8');
     } else if ((mode === 'recommend' && backend === 'wasm') || mode === 'xp') {
       text = undefined;
+    } else if (mode === 'substitute') {
+      text = await readFile('box.txt', 'utf8').catch(() => undefined);
     } else {
       text = await readFile('box.txt', 'utf8');
     }
@@ -69,7 +82,11 @@ async function main() {
   const result = await request(action, {
     version: v.version, fight: v.fight, mode, when: v.when, extra: v.extra, tier: v.tier,
     seeds: v.seeds,
-    team: v.team?.split(','), level: mode === 'recommend' ? 'max' : (mode === 'xp' ? (level || 'real') : level),
+    themes: v.themes,
+    slot: v.slot,
+    with: v.with,
+    ranks: v.ranks,
+    team: v.team?.split(','), level: mode === 'recommend' || mode === 'multi' ? 'max' : (mode === 'xp' ? (level || 'real') : level),
     exclude: v.exclude,
     text,
     snapshot: v.snapshot && JSON.parse(await readFile(v.snapshot, 'utf8')),
@@ -101,6 +118,21 @@ async function main() {
   print('手选队', result.now);
   print('可用', result.available);
   print('已有', result.owned);
+  if (result.plans?.length) {
+    console.log(
+      `多通道配队：${result.plans.length} 支 · 传说晶洞合计 ${result.totalGeodeLegend} · 至尊合计 ${result.totalGeodeSupreme}`,
+    );
+    for (const p of result.plans) {
+      print(`通道 ${p.theme}`, {
+        depth: p.depth,
+        median: p.median,
+        reach: p.reach,
+        team: p.team,
+      });
+      console.log(`  传说晶洞 ${p.geodeLegend} · 至尊 ${p.geodeSupreme}`);
+    }
+    if (result.skipped?.length) console.log(`未出队主题：${result.skipped.join(', ')}`);
+  }
   result.later?.forEach((row, i) => print(`后续第 ${i + 2} 次`, row));
   if (result.total != null) console.log(`护盾总伤害 ${result.total}`);
   result.lanes?.forEach(row => print(row.label, row));
@@ -114,6 +146,28 @@ async function main() {
     if (result.excludeIds?.length) {
       console.log(`已禁用物种：${result.excludeIds.join(', ')}`);
     }
+  }
+  if (result.substitute) {
+    const s = result.substitute;
+    console.log(
+      `平替 #${s.slot}：${s.replaced.name}（R${s.replaced.rank}${s.replaced.shiny ? ' 异色' : ''}） → ${s.replacement.name}${s.replacement.shiny ? '（异色）' : ''}`,
+    );
+    console.log(
+      `基准：${s.baseline.wins}/${s.baseline.n} 胜 · ${s.baseline.pct}% · 平均进度 ${(s.baseline.prog * 100).toFixed(1)}% · 平均 ${s.baseline.stepsAvg} 步`,
+    );
+    console.log(s.shinyBonusNote);
+    for (const r of s.rows) {
+      const tags = [];
+      if (r.isOwned) tags.push('当前已有');
+      if (r.isTarget) tags.push('达标');
+      if (r.isParity) tags.push('平替');
+      if (r.isSoftCap) tags.push('软上限');
+      const sign = r.deltaPct > 0 ? '+' : '';
+      console.log(
+        `  R${r.rank}  ${String(r.wins).padStart(4)}/${r.n}  ${r.pct.toFixed(1).padStart(5)}% (${sign}${r.deltaPct.toFixed(1)}%)  进度 ${(r.prog * 100).toFixed(1)}%  步数 ${r.stepsAvg}  ${tags.length ? `[${tags.join('/')}]` : ''}`,
+      );
+    }
+    console.log(`结论：${s.summaryText}`);
   }
   if (result.xp) {
     const x = result.xp;

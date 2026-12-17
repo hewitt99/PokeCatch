@@ -95,8 +95,9 @@ function addMon(doc, row, line) {
 function addProgress(doc, kind, { 地区: region, 编号: code, 状态: status, 进度 }) {
   if (!region || !status) return '地区或状态为空';
   if (kind === 'league' ? code !== '-' : !CODE.test(code)) return '进度编号格式错误';
-  if (!/^[0-5]\/5$/.test(进度)) return '进度应为 0/5 至 5/5';
-  doc.progress.push({ kind, region, code, status, tier: Number(进度[0]) });
+  const match = /^([0-5])\/5(?:\s*·\s*.+)?$/.exec(进度);
+  if (!match) return '进度应为 0/5 至 5/5';
+  doc.progress.push({ kind, region, code, status, tier: Number(match[1]) });
 }
 
 function addBonus(doc, { 地区: region, 异色图鉴, 属性加成 }) {
@@ -152,8 +153,9 @@ export function parseBoxDocument(text) {
   if (!doc.errors.length) {
     doc.total = readTable(lines, box, BOX, reject, (row, line) => addMon(doc, row, line)) ?? 0;
   }
-  doc.warnings.push('BOX 未提供外出状态，个体可用性未核实', '地区解锁、捕捉状态和本周首领需另行核实');
+  doc.warnings.push('BOX 未提供外出状态，个体可用性未核实');
   for (const [name, kind] of KINDS) {
+    if (kind === 'legmega') continue;
     if (!doc.progress.some((p) => p.kind === kind)) doc.warnings.push(`缺少${name}进度`);
   }
   if (!doc.stones.length) doc.warnings.push('超级石持有状态未知');
