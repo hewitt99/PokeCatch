@@ -9,9 +9,15 @@ const staticFiles = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/js/wasm-pool.js', ['js/wasm-pool.js', 'text/javascript; charset=utf-8']],
   ['/js/wasm-worker.js', ['js/wasm-worker.js', 'text/javascript; charset=utf-8']],
+  ['/js/box-import.js', ['js/box-import.js', 'text/javascript; charset=utf-8']],
   ['/wasm/pokecatch_wasm.js', ['wasm/pokecatch_wasm.js', 'text/javascript; charset=utf-8']],
   ['/wasm/pokecatch_wasm_bg.wasm', ['wasm/pokecatch_wasm_bg.wasm', 'application/wasm']],
   ['/data/game_data.json', ['data/game_data.json', 'application/json; charset=utf-8']],
+]);
+
+/** Shared BOX parser lives next to this server module (scripts/engine/box.mjs). */
+const sharedScripts = new Map([
+  ['/js/box.mjs', [new URL('./box.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
 ]);
 
 async function body(req) {
@@ -61,6 +67,11 @@ export function localServer() {
 
     try {
       const url = new URL(req.url, origin);
+      const shared = sharedScripts.get(url.pathname);
+      if (shared && req.method === 'GET') {
+        const data = await readFile(shared[0]);
+        return res.writeHead(200, { 'Content-Type': shared[1] }).end(data);
+      }
       const entry = staticFiles.get(url.pathname);
       if (entry && req.method === 'GET') {
         const data = await readFile(new URL(`../../offline/${entry[0]}`, import.meta.url));

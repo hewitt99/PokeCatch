@@ -60,7 +60,37 @@
 
           <hr>
 
-          <label id="tierLabel">推演档位（全图鉴假想满级 · 自动找最低稳赢等阶）</label>
+          <label id="modeLabel">推演模式</label>
+          <div class="segments" role="group" aria-labelledby="modeLabel">
+            <button type="button" data-mode="recommend" aria-pressed="true">
+              全图鉴推荐
+              <small>假想满级 · 可禁变体重推</small>
+            </button>
+            <button type="button" data-mode="search" aria-pressed="false">
+              盒内配对
+              <small>仅搜盒子已有个体</small>
+            </button>
+            <button type="button" data-mode="target" aria-pressed="false">
+              提升目标
+              <small>升阶 / Mega / 缺口</small>
+            </button>
+          </div>
+          <p id="modeHint" class="hint"></p>
+
+          <div id="boxPanel" class="box-panel">
+            <div class="between">
+              <label class="inline-label">我的盒子 <span id="boxCount" class="meta">未导入</span></label>
+              <div class="box-actions">
+                <button type="button" id="importBox" class="text">导入 BOX</button>
+                <button type="button" id="clearBox" class="text" hidden>清除</button>
+              </div>
+            </div>
+            <p id="boxNotes" class="hint"></p>
+          </div>
+
+          <hr>
+
+          <label id="tierLabel">推演档位</label>
           <div class="segments" role="group" aria-labelledby="tierLabel">
             <button type="button" data-tier="fast" aria-pressed="true">
               快速 · 200 局
@@ -71,18 +101,26 @@
               <small>Beam + 2-swap 深度搜索</small>
             </button>
           </div>
-          <p id="tierHint" class="hint">
-            按 0 阶→5 阶由低到高搜索，找到 100% 稳赢的最低等阶立即停搜。
-          </p>
+          <p id="tierHint" class="hint"></p>
+
+          <div id="levelRow" class="level-row" hidden>
+            <label class="inline-label">盒内配对等级</label>
+            <div class="segments compact" role="group">
+              <button type="button" data-level="max" aria-pressed="true">满级入算</button>
+              <button type="button" data-level="real" aria-pressed="false">真实等级</button>
+            </div>
+          </div>
 
           <hr>
 
-          <div class="between">
-            <label class="inline-label">已禁用物种 <span id="bannedCount" class="meta"></span></label>
-            <button type="button" id="clearBanned" class="text" hidden>清空禁用</button>
+          <div id="banPanel">
+            <div class="between">
+              <label class="inline-label">已禁用变体 <span id="bannedCount" class="meta"></span></label>
+              <button type="button" id="clearBanned" class="text" hidden>清空禁用</button>
+            </div>
+            <div id="bannedList" class="chips"></div>
+            <p class="hint">仅全图鉴推荐：点击结果卡中的精灵禁用该变体（异色 / Mega / 异色Mega 分禁，不连带普通种）。</p>
           </div>
-          <div id="bannedList" class="chips"></div>
-          <p class="hint">在右侧推荐阵容中点击任意精灵，即可将其加入禁用列表并一键「按禁用重推」。</p>
 
           <p id="build" class="meta tech build-meta"></p>
           <button type="button" class="next" data-step="report">查看历史结果 →</button>
@@ -119,5 +157,23 @@
     <button type="button" id="run" class="coral" disabled>开始模拟</button>
     <button type="button" id="stop" hidden>■ 停止</button>
   </footer>
+
+  <dialog id="boxDialog">
+    <form method="dialog" id="boxForm" class="dialog-body">
+      <h3>导入 BOX</h3>
+      <p class="hint">格式与 CLI 相同：Markdown <code>## BOX</code> 八列表（编号、名称、等级、等阶、异色、宝可方块、增益、减益）。支持文件、拖入或粘贴。</p>
+      <div class="dialog-row">
+        <input id="boxFile" type="file" accept=".txt,.md,text/plain,text/markdown">
+        <button type="button" id="boxPick">选择文件</button>
+      </div>
+      <textarea id="boxPaste" rows="10" placeholder="粘贴 box.txt 全文…" spellcheck="false"></textarea>
+      <div id="boxPreview" class="box-preview" hidden></div>
+      <p id="importStatus" class="hint"></p>
+      <div class="dialog-actions">
+        <button type="button" id="boxCancel" value="cancel">取消</button>
+        <button type="button" id="boxConfirm" class="coral" disabled>确认导入成功行</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

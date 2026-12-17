@@ -130,13 +130,71 @@ select.field {
 .spotlight strong { font-size: 15px; }
 .spotlight code { display: block; margin-top: 5px; }
 
-.segments { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.segments { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.segments.compact { grid-template-columns: 1fr 1fr; }
 .segments button {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
   padding: 10px 12px; text-align: left; white-space: normal;
 }
+.segments.compact button { align-items: center; padding: 8px 10px; }
 .segments button small { font-size: 11px; font-weight: 400; color: var(--muted); }
 .segments button[aria-pressed="true"] small { color: #f7b8b1; }
+
+.box-panel {
+  margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+  background: var(--well); border: 1px solid var(--line);
+}
+.box-actions { display: flex; gap: 4px; }
+.level-row { margin-top: 14px; display: grid; gap: 8px; }
+
+.vtag {
+  display: inline-block; font: 600 10px/1.2 var(--mono); padding: 1px 5px;
+  border-radius: 4px; vertical-align: middle; margin-left: 4px;
+}
+.vtag.v-shiny { color: #e8d48b; background: #3a3420; }
+.vtag.v-mega { color: #9ecbff; background: #1c2733; }
+.vtag.v-shiny-mega { color: #ffc66d; background: #3a2a18; border: 1px solid #6b5230; }
+
+.track-block { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
+.track-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.lanes { display: flex; flex-direction: column; gap: 8px; }
+.lane {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--raised); padding: 0;
+}
+.lane summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 10px 12px; cursor: pointer; list-style: none;
+}
+.lane summary::-webkit-details-marker { display: none; }
+.lane[open] summary { border-bottom: 1px solid var(--line); }
+.lane .team-grid, .lane .gaps, .lane .hint { padding: 10px 12px; }
+.gaps { margin: 0; padding: 8px 12px 12px 28px; color: var(--gold); font-size: 12.5px; }
+.gaps li { margin: 2px 0; }
+
+dialog {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+  color: var(--ink); padding: 0; max-width: min(560px, 94vw); width: 100%;
+}
+dialog::backdrop { background: #00000088; }
+.dialog-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+.dialog-body h3 { font-size: 16px; }
+.dialog-row { display: flex; gap: 8px; align-items: center; }
+.dialog-row input[type="file"] { flex: 1; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+#boxPaste {
+  width: 100%; min-height: 160px; resize: vertical; font: 12px/1.45 var(--mono);
+  background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
+  color: var(--ink);
+}
+.box-preview { font-size: 12.5px; }
+.preview-counts { display: flex; gap: 14px; margin-bottom: 8px; color: var(--muted); }
+.import-notes { margin-top: 6px; }
+.import-notes pre {
+  white-space: pre-wrap; font: 11.5px/1.45 var(--mono); color: var(--gold);
+  background: var(--well); padding: 8px; border-radius: 6px; margin: 6px 0 0;
+}
+.mon-card:disabled { cursor: default; opacity: 1; }
+.mon-card:disabled:hover { border-color: var(--line); background: var(--raised); }
 
 /* Banned species chips */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; min-height: 28px; }

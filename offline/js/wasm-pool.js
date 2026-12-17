@@ -5,6 +5,7 @@
  *   compiled `WebAssembly.Module` + `game_data.json` buffer to N workers.
  * - Shards candidate screening, 1-swap / 2-swap / Beam search,
  *   and 200/1000-run final evaluations across all CPU cores with live progress.
+ * - Supports `search_box` / `search_target`, and exact `(id, shiny)` recommend bans.
  * - Supports instant `cancelAll()` (terminating busy workers and respawning clean ones).
  */
 
@@ -43,6 +44,38 @@ function teamSig(team) {
   return team.map((m) => m.uid).sort().join(',');
 }
 
+/** Normalize UI/CLI exclude into precise `{ id, shiny }` list for WASM. */
+export function normalizeExclude(raw) {
+  if (!raw) return [];
+  const out = [];
+  const seen = new Set();
+  const push = (id, shiny) => {
+    const n = Number(id);
+    if (!Number.isInteger(n) || n <= 0) return;
+    const key = `${n}:${shiny ? 1 : 0}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ id: n, shiny: !!shiny });
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (item && typeof item === 'object' && item.id != null) push(item.id, !!item.shiny);
+      else if (typeof item === 'string' && item.includes(':')) {
+        const [id, s] = item.split(':');
+        push(id, s === '1' || s === 'true');
+      } else push(item, false);
+    }
+  } else if (raw instanceof Set) {
+    for (const item of raw) {
+      if (typeof item === 'string' && item.includes(':')) {
+        const [id, s] = item.split(':');
+        push(id, s === '1');
+      } else push(item, false);
+    }
+  }
+  return out;
+}
+
 function fitsTeam(fight, team, cand, pokeMap, apartMap) {
   const elite = fight.kind === 'league' || fight.kind === 'elite' || fight.kind === 'legmega';
   const cp = pokeMap.get(cand.id);
@@ -70,6 +103,7 @@ export class WasmPool {
     this.size = Math.max(2, Math.min(size || hw, 12));
     this.wasmModule = null;
     this.dataBytes = null;
+    this.gameData = null;
     this.meta = null;
     this.fights = [];
     this.pokemonList = [];
@@ -99,6 +133,7 @@ export class WasmPool {
     // Parse lightweight metadata on main thread for catalog, names, and teamApart rules
     const text = new TextDecoder('utf-8').decode(this.dataBytes);
     const parsed = JSON.parse(text);
+    this.gameData = parsed;
     this.meta = parsed.meta || {};
     this.fights = parsed.fights || [];
     this.pokemonList = (parsed.pokemon || []).map((p) => ({
@@ -129,7 +164,7 @@ export class WasmPool {
     onStatus?.(`正在启动 ${this.size} 核 Web Worker 池…`);
     await this._spawnAll();
     this.ready = true;
-    return { meta: this.meta, fights: this.fights, cores: this.size };
+    return { meta: this.meta, fights: this.fights, cores: this.size, gameData: this.gameData };
   }
 
   async _spawnOne() {
@@ -367,18 +402,18 @@ export class WasmPool {
    * Full-dex parallel recommend search (`recommend` ladder 0..rankCap, stop at lowest 100% win rank).
    * Shards every search round + 200/1000 final evaluation across all Web Workers.
    */
-  async runRecommend(entry, { tier = 'fast', excludeIds = [], onProgress } = {}) {
+  async runRecommend(entry, { tier = 'fast', exclude = [], excludeIds = [], onProgress } = {}) {
     const gen = this.gen;
     const t0 = performance.now();
     const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
     const fight = this.buildFightSpec(entry);
-    const banned = [...new Set((excludeIds || []).map(Number).filter(Number.isInteger))];
+    const banned = normalizeExclude(exclude.length ? exclude : excludeIds);
 
     // Special case 1: WorldBoss Shield (deterministic damage planner over full dex at Lv.100 Rank 5)
     if (fight.kind === 'wb' && fight.phase === 'shield') {
       onProgress?.({ label: '计算世界首领护盾最高伤害阵容…', runs: 1, total: 1 });
       const poolResp = await this.call(
-        { op: 'recommend_pool', fight, rank: 5, exclude_ids: banned, limit: 120 },
+        { op: 'recommend_pool', fight, rank: 5, exclude: banned, limit: 120 },
         gen,
       );
       const wb = await this.call(
@@ -398,7 +433,8 @@ export class WasmPool {
         kind: entry.kind,
         tier: cfg.key,
         tierLabel: cfg.label,
-        excludeIds: banned,
+        exclude: banned,
+        excludeIds: banned.map((e) => e.id),
         rank: 5,
         stable: true,
         damage: wb.teams?.[0]?.expected || 0,
@@ -420,7 +456,7 @@ export class WasmPool {
       const report = (label, est) => onProgress?.({ label, runs: runsDone, total: Math.max(runsDone, est) });
       report('构建糖果工厂全图鉴候选池…', depthRuns + 60);
       const poolResp = await this.call(
-        { op: 'recommend_pool', fight, rank: 5, exclude_ids: banned, limit: 48 },
+        { op: 'recommend_pool', fight, rank: 5, exclude: banned, limit: 48 },
         gen,
       );
       const bestTeam = poolResp.seeds?.[0] || poolResp.pool.slice(0, 6);
@@ -451,7 +487,8 @@ export class WasmPool {
         kind: entry.kind,
         tier: cfg.key,
         tierLabel: cfg.label,
-        excludeIds: banned,
+        exclude: banned,
+        excludeIds: banned.map((e) => e.id),
         rank: 5,
         stable: false,
         depth: +mean.toFixed(1),
@@ -486,7 +523,7 @@ export class WasmPool {
       emit('生成候选池');
 
       const poolResp = await this.call(
-        { op: 'recommend_pool', fight, rank, exclude_ids: banned, limit: Math.max(48, cfg.swapCands + 12) },
+        { op: 'recommend_pool', fight, rank, exclude: banned, limit: Math.max(48, cfg.swapCands + 12) },
         gen,
       );
       const pool = poolResp.pool || [];
@@ -695,7 +732,8 @@ export class WasmPool {
       kind: entry.kind,
       tier: cfg.key,
       tierLabel: cfg.label,
-      excludeIds: banned,
+      exclude: banned,
+      excludeIds: banned.map((e) => e.id),
       rank: bestOverall.rank,
       stable: bestOverall.stable,
       wins: bestOverall.stats.wins,
@@ -707,6 +745,127 @@ export class WasmPool {
       team: bestOverall.team.map((e) => this._enrichMon(e.mon || e)),
       ladder,
       totalRuns: grandRuns,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  /**
+   * BOX auto-pair: WASM `search_box` (available / owned tracks).
+   * Progress is coarse (single worker op) but final_runs match the selected tier.
+   */
+  async runSearchBox(entry, boxMons, { tier = 'fast', forceMaxLevel = true, onProgress } = {}) {
+    const gen = this.gen;
+    const t0 = performance.now();
+    const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
+    const fight = this.buildFightSpec(entry);
+    onProgress?.({ label: `盒内配对 · ${cfg.label}`, runs: 0, total: 1 });
+    const res = await this.call(
+      {
+        op: 'search_box',
+        fight,
+        box_mons: boxMons,
+        current_team: [],
+        tier: cfg.key,
+        force_max_level: !!forceMaxLevel,
+      },
+      gen,
+    );
+    onProgress?.({ label: '盒内配对完成', runs: 1, total: 1 });
+
+    const mapTrack = (track) => {
+      if (!track?.team?.length) return null;
+      const stats = track.stats || {};
+      const n = stats.n || 0;
+      const wins = stats.wins || 0;
+      const rate = stats.rate != null ? stats.rate : n ? wins / n : 0;
+      return {
+        team: track.team.map((e) => this._enrichMon(e.mon || e)),
+        wins,
+        n,
+        pct: +(rate * 100).toFixed(1),
+        prog: stats.prog || 0,
+        stepsAvg: +Number(stats.steps_avg || 0).toFixed(1),
+        totalRuns: track.total_runs || 0,
+      };
+    };
+
+    const available = mapTrack(res.available);
+    const owned = mapTrack(res.owned);
+    const primary = available || owned;
+    if (!primary) throw new Error('盒子中没有符合本场资格的候选个体');
+
+    return {
+      mode: 'search',
+      fight: entry.key,
+      title: entry.title,
+      kind: entry.kind,
+      tier: cfg.key,
+      tierLabel: cfg.label,
+      level: forceMaxLevel ? 'max' : 'real',
+      available,
+      owned,
+      wins: primary.wins,
+      n: primary.n,
+      pct: typeof primary.pct === 'number' ? primary.pct : +(primary.pct || 0),
+      prog: primary.prog,
+      stepsAvg: primary.stepsAvg,
+      team: primary.team,
+      totalRuns: res.total_runs || 0,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  /** Target 4-lane upgrade planner: WASM `search_target`. */
+  async runSearchTarget(entry, boxMons, { tier = 'fast', onProgress } = {}) {
+    const gen = this.gen;
+    const t0 = performance.now();
+    const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
+    const fight = this.buildFightSpec(entry);
+    onProgress?.({ label: `目标四档 · ${cfg.label}`, runs: 0, total: 1 });
+    const res = await this.call(
+      { op: 'search_target', fight, box_mons: boxMons, tier: cfg.key },
+      gen,
+    );
+    onProgress?.({ label: '目标四档完成', runs: 1, total: 1 });
+
+    const lanes = (res.lanes || []).map((lane) => {
+      const stats = lane.stats || {};
+      const n = stats.n || 0;
+      const wins = stats.wins || 0;
+      const rate = stats.rate != null ? stats.rate : n ? wins / n : 0;
+      return {
+        lane: lane.lane,
+        label: lane.label,
+        gaps: lane.gaps || [],
+        team: (lane.team || []).map((e) => this._enrichMon(e.mon || e)),
+        wins,
+        n,
+        pct: +(rate * 100).toFixed(1),
+        prog: stats.prog || 0,
+        stepsAvg: +Number(stats.steps_avg || 0).toFixed(1),
+        ok: n > 0 && wins / n >= 0.9,
+        totalRuns: lane.total_runs || 0,
+      };
+    });
+    if (!lanes.length) throw new Error('目标四档未产出可用阵容');
+
+    const best = lanes.reduce((a, b) => (b.pct > a.pct ? b : a), lanes[0]);
+    return {
+      mode: 'target',
+      fight: entry.key,
+      title: entry.title,
+      kind: entry.kind,
+      tier: cfg.key,
+      tierLabel: cfg.label,
+      level: 'max',
+      lanes,
+      wins: best.wins,
+      n: best.n,
+      pct: best.pct,
+      prog: best.prog,
+      stepsAvg: best.stepsAvg,
+      team: best.team,
+      totalRuns: res.total_runs || 0,
       elapsedMs: Math.round(performance.now() - t0),
     };
   }
@@ -725,6 +884,8 @@ export class WasmPool {
       shiny: !!m.shiny,
       is_mega: !!p?.is_mega,
       is_legend: !!p?.is_legend,
+      tag: m.tag || null,
+      away: !!m.away,
     };
   }
 }
