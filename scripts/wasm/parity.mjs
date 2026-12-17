@@ -7,14 +7,23 @@
  *   node scripts/wasm/parity.mjs --fight zone:150 --seeds 60
  *   node scripts/wasm/parity.mjs --fight zone:150 --trace-seed 1000
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { openEngine } from '../engine/runtime.mjs';
 
 const root = new URL('../../', import.meta.url);
 
 function parseArgs(argv) {
-  const opts = { fight: null, seeds: 60, seedStart: 1000, traceSeed: null, phase2: false };
+  const opts = {
+    fight: null,
+    seeds: 60,
+    seedStart: 1000,
+    traceSeed: null,
+    phase2: false,
+    xp: false,
+    xpOnly: false,
+    jsonOut: null,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--fight') opts.fight = argv[++i];
@@ -22,6 +31,9 @@ function parseArgs(argv) {
     else if (a === '--seed-start') opts.seedStart = Number(argv[++i]);
     else if (a === '--trace-seed') opts.traceSeed = Number(argv[++i]);
     else if (a === '--phase2') opts.phase2 = true;
+    else if (a === '--xp') opts.xp = true;
+    else if (a === '--xp-only') { opts.xp = true; opts.xpOnly = true; }
+    else if (a === '--json-out') opts.jsonOut = argv[++i];
   }
   return opts;
 }
@@ -482,13 +494,253 @@ async function runPhase2Parity(page, wasm, gameData, seeds) {
   return { totalChecks, totalMismatch };
 }
 
+async function runXpParity(page, wasm, opts) {
+  const xpSeeds =
+    opts.traceSeed != null
+      ? [opts.traceSeed]
+      : Array.from({ length: 16 }, (_, i) => 200 + i);
+
+  // 5 cases covering league full-clear, mid-battle level-up, partial wipe XP,
+  // non-league story gym (wild + random trainers + XP_LOW), and wild routeGrind.
+  const xpCases = [
+    {
+      label: 'xp:gym:9 (Lorelei full clear)',
+      fight: { key: 'gym:9', kind: 'gym', ch: 9, from: 9, reg: 'kanto', gym: true, routeGrind: false },
+      unlocked: 13,
+      team: [
+        { uid: 'x1', id: 150, level: 100, xp: 0, rank: 0, shiny: false },
+        { uid: 'x2', id: 25, level: 60, xp: 100, rank: 0, shiny: false },
+      ],
+    },
+    {
+      label: 'xp:gym:9 (mid-battle level-up)',
+      fight: { key: 'gym:9', kind: 'gym', ch: 9, from: 9, reg: 'kanto', gym: true, routeGrind: false },
+      unlocked: 13,
+      team: [
+        { uid: 'x1', id: 150, level: 100, xp: 0, rank: 0, shiny: false },
+        { uid: 'x2', id: 25, level: 12, xp: 0, rank: 1, shiny: false },
+      ],
+    },
+    {
+      label: 'xp:gym:13 (Champ partial/close)',
+      fight: { key: 'gym:13', kind: 'gym', ch: 13, from: 13, reg: 'kanto', gym: true, routeGrind: false },
+      unlocked: 13,
+      team: [
+        { uid: 'x1', id: 6, level: 88, xp: 0, rank: 0, shiny: false },
+        { uid: 'x2', id: 9, level: 86, xp: 0, rank: 0, shiny: false },
+        { uid: 'x3', id: 3, level: 85, xp: 0, rank: 0, shiny: false },
+      ],
+    },
+    {
+      label: 'xp:gym:0 (Pewter wild+trainers)',
+      fight: { key: 'gym:0', kind: 'gym', ch: 0, from: 0, reg: 'kanto', gym: true, routeGrind: false },
+      unlocked: 13,
+      team: [
+        { uid: 'x1', id: 1, level: 20, xp: 0, rank: 0, shiny: false },
+        { uid: 'x2', id: 25, level: 8, xp: 0, rank: 0, shiny: false },
+      ],
+    },
+    {
+      label: 'xp:route:20 (Johto wild grind)',
+      fight: { key: 'route:20', kind: 'gym', ch: 20, from: 20, reg: 'johto', gym: false, routeGrind: true },
+      unlocked: 30,
+      team: [
+        { uid: 'x1', id: 160, level: 65, xp: 0, rank: 0, shiny: false },
+        { uid: 'x2', id: 172, level: 30, xp: 0, rank: 0, shiny: false },
+      ],
+    },
+  ];
+
+  let totalChecks = 0;
+  let totalMismatch = 0;
+  const rows = [];
+
+  for (const c of xpCases) {
+    const oracle = await page.evaluate(({ fight, unlocked, team, seeds }) => {
+      const N = window.__pcwrNS;
+      const G = N.Game;
+      const A = N.Adventure;
+      const base = G.freshState();
+      base.muted = true;
+      base.road = null;
+      base.trainer = { name: 'BOX' };
+      base.wildCount = 0;
+      base.mons = team.map(m => ({
+        uid: m.uid,
+        id: m.id,
+        level: m.level,
+        xp: m.xp || 0,
+        rank: m.rank || 0,
+        shiny: !!m.shiny,
+        caughtAt: 1,
+        reg: G.regionOfDex(m.id),
+      }));
+      base.team = team.map(m => m.uid);
+      // Ensure adventure state & unlocked progress match
+      G.sandbox(base, () => {
+        const adv = A.ensure();
+        adv.unlocked = unlocked;
+        adv.chapter = fight.ch;
+        // Mark townAt fresh so non-league buildChapter does not inject random town events
+        adv.townAt = G.time();
+        adv.townAny = G.now();
+        // Match completed save gifts for route items if none
+        adv.gifts = adv.gifts || {};
+      });
+
+      // Extract exact frontier xpRegion & levelCap inside sandbox
+      let xpRegion = fight.reg;
+      let levelCap = N.CONFIG.MAX_LEVEL || 100;
+      let isNight = false;
+      let trainerKey = ':';
+      G.sandbox(JSON.parse(JSON.stringify(base)), () => {
+        const adv = A.ensure();
+        let w = adv.unlocked || 0;
+        while (w > 0 && !N.STORY.regionOf(w).open) w--;
+        xpRegion = N.STORY.regionOf(w)?.key || fight.reg;
+        levelCap = G.levelCap ? G.levelCap() : (N.CONFIG.MAX_LEVEL || 100);
+        isNight = N.DAYTIME?.phase?.()?.key === 'night';
+        trainerKey = `${G.S.trainer?.since ?? ''}:${G.S.trainer?.id ?? ''}`;
+      });
+
+      const t0 = performance.now();
+      const trials = [];
+      for (const seed of seeds) {
+        const clone = JSON.parse(JSON.stringify(base));
+        let res = { xp: 0, steps: 0, win: false, prog: 0 };
+        G.sandbox(clone, () => {
+          const before = {};
+          for (const m of team) {
+            const cur = G.getMon(m.uid);
+            if (cur) before[m.uid] = [cur.level, cur.xp];
+          }
+          const r = PCWR.sim.trialInSandbox(fight, seed);
+          let totalXp = 0;
+          for (const m of team) {
+            const cur = G.getMon(m.uid);
+            if (cur && before[m.uid]) {
+              const [lv0, xp0] = before[m.uid];
+              if (cur.level > lv0 || (cur.level === lv0 && cur.xp > xp0)) {
+                let sum = cur.xp - xp0;
+                for (let l = lv0; l < cur.level; l++) {
+                  sum += Math.max(0, +G.xpForNext(l, cur) || 0);
+                }
+                totalXp += Math.max(0, sum);
+              }
+            }
+          }
+          res = {
+            seed,
+            xp: totalXp,
+            steps: Math.max(0, +r?.steps || 0),
+            win: !!r?.win,
+            prog: Number(r?.prog || 0),
+          };
+        });
+        trials.push(res);
+      }
+      return {
+        trials,
+        xpRegion,
+        levelCap,
+        isNight,
+        trainerKey,
+        elapsedMs: performance.now() - t0,
+      };
+    }, { fight: c.fight, unlocked: c.unlocked, team: c.team, seeds: xpSeeds });
+
+    const wasmFight = {
+      key: c.fight.key,
+      kind: 'gym',
+      ch: c.fight.ch,
+      from: c.fight.from,
+      reg: c.fight.reg,
+      route_grind: !!c.fight.routeGrind,
+      track_xp: true,
+      is_night: oracle.isNight,
+      xp_region: oracle.xpRegion,
+      xp_level_cap: oracle.levelCap,
+      xp_buff_mult: 1.0,
+      wild_count: 0,
+      trainer_key: oracle.trainerKey,
+    };
+
+    const t0 = performance.now();
+    const wasmResp = JSON.parse(
+      wasm.call_json(
+        JSON.stringify({
+          op: 'xp_trials',
+          fight: wasmFight,
+          team: c.team,
+          seeds: xpSeeds,
+          trace: opts.traceSeed != null,
+        }),
+      ),
+    );
+    const wasmMs = performance.now() - t0;
+
+    let mm = 0;
+    let firstDiff = null;
+    for (let i = 0; i < xpSeeds.length; i++) {
+      const o = oracle.trials[i];
+      const w = wasmResp.trials[i];
+      const ok =
+        o.xp === w.xp &&
+        o.steps === w.steps &&
+        o.win === w.win &&
+        Math.abs(o.prog - w.prog) < 1e-9 &&
+        !w.error;
+      if (!ok) {
+        mm++;
+        if (!firstDiff) firstDiff = { seed: xpSeeds[i], oracle: o, wasm: w };
+      }
+    }
+    totalChecks += xpSeeds.length;
+    totalMismatch += mm;
+    const oAvgXp = (oracle.trials.reduce((s, r) => s + r.xp, 0) / oracle.trials.length).toFixed(0);
+    const wAvgXp = Number(wasmResp.avg_xp || 0).toFixed(0);
+    const sp = wasmMs > 0 ? (oracle.elapsedMs / wasmMs).toFixed(1) : 'inf';
+    console.log(
+      `[${mm === 0 ? 'PASS' : 'DIFF'}] ${c.label.padEnd(34)} oracle=xp:${oAvgXp} (${oracle.elapsedMs.toFixed(1)}ms)  wasm=xp:${wAvgXp} (${wasmMs.toFixed(2)}ms, ${sp}x)  mismatch=${mm}`,
+    );
+    if (firstDiff) {
+      console.log('   first diff:', JSON.stringify({
+        seed: firstDiff.seed,
+        oracle: firstDiff.oracle,
+        wasm: { ...firstDiff.wasm, trace: undefined },
+      }));
+      if (firstDiff.wasm.trace?.length) {
+        console.log('   wasm trace (first 30 lines):');
+        for (const line of firstDiff.wasm.trace.slice(0, 30)) console.log('     ', line);
+      }
+    }
+    rows.push({
+      label: c.label,
+      seeds: xpSeeds.length,
+      mismatch: mm,
+      oracleAvgXp: Number(oAvgXp),
+      wasmAvgXp: Number(wAvgXp),
+      firstDiff: firstDiff ? { seed: firstDiff.seed, oracle: firstDiff.oracle, wasm: { ...firstDiff.wasm, trace: undefined } } : null,
+    });
+  }
+
+  return { totalChecks, totalMismatch, rows };
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const { wasm, gameData } = await loadWasmEngine();
   const engine = await openEngine();
 
   try {
-    let cases = buildDefaultCases(gameData);
+    const report = {
+      build: gameData.meta?.build || null,
+      file: gameData.meta?.file || null,
+      ranAt: new Date().toISOString(),
+      combat: [],
+      xp: [],
+    };
+    let cases = opts.xpOnly ? [] : buildDefaultCases(gameData);
     if (opts.fight) {
       const f = gameData.fights.find(x => x.key === opts.fight);
       if (!f) throw new Error(`Fight not found: ${opts.fight}`);
@@ -496,7 +748,7 @@ async function main() {
         {
           label: f.key,
           fight: f,
-          team: cases[0].team,
+          team: buildDefaultCases(gameData)[0].team,
         },
       ];
     }
@@ -568,13 +820,36 @@ async function main() {
           for (const line of firstDiff.wasm.trace.slice(0, 30)) console.log('     ', line);
         }
       }
+      report.combat.push({
+        label: c.label,
+        seeds: seeds.length,
+        mismatch,
+        oracleWins: oWins,
+        wasmWins: wWins,
+        firstDiff: firstDiff ? { seed: firstDiff.seed, oracle: firstDiff.oracle, wasm: { ...firstDiff.wasm, trace: undefined } } : null,
+      });
     }
 
-    if (opts.phase2) {
+    if (opts.phase2 && !opts.xpOnly) {
       console.log('\n--- Phase 2 Activity Parity (wb:shield, raid, candy) ---');
       const p2 = await runPhase2Parity(engine.page, wasm, gameData, seeds);
       totalSeeds += p2.totalChecks;
       totalMismatch += p2.totalMismatch;
+    }
+
+    if (opts.xp || opts.phase2) {
+      console.log('\n--- Phase 3 Training XP Parity (league, mid-battle level-up, wipe, wild grind) ---');
+      const xpRes = await runXpParity(engine.page, wasm, opts);
+      totalSeeds += xpRes.totalChecks;
+      totalMismatch += xpRes.totalMismatch;
+      report.xp = xpRes.rows;
+    }
+
+    report.totalSeeds = totalSeeds;
+    report.totalMismatch = totalMismatch;
+    report.ok = totalMismatch === 0;
+    if (opts.jsonOut) {
+      await writeFile(opts.jsonOut, JSON.stringify(report, null, 2) + '\n', 'utf8');
     }
 
     console.log(`\nSummary: ${totalSeeds - totalMismatch}/${totalSeeds} seeds exact match (${totalMismatch} mismatches).`);
