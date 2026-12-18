@@ -63,6 +63,14 @@
       <div class="pcwr-pred-list">${batches || '<div class="pcwr-row pcwr-dim">现在没有正在进行或待领取的化石</div>'}</div>`;
   }
 
+  /** Cap upcoming shiny hits shown in panel (dense list; engine still scans deeper). */
+  const SHINY_SHOW = 3;
+
+  function shinyHitKind(h, res) {
+    const natIdx = new Set((res.natural || []).map((x) => x.index));
+    return natIdx.has(h.index) ? '自然' : '星桃';
+  }
+
   function shinyTabHtml() {
     const res = PCWR.predictShiny?.predictShiny?.();
     if (!res || res.status !== 'ready') {
@@ -72,51 +80,45 @@
       </div>`;
     }
     const rateTxt = res.dexComplete
-      ? `本区已达成 · 普通野外 ${res.rateLabel || '1/1024'}`
-      : `本区未达成 · 普通野外 ${res.rateLabel || '1/2048'}`;
+      ? `本区已达成 · ${res.rateLabel || '1/1024'}`
+      : `本区未达成 · ${res.rateLabel || '1/2048'}`;
     const nat = res.nextNatural?.remaining;
     const boost = res.nextBoosted?.remaining;
     const berryOnly = res.nextBerryOnly?.remaining;
     const berryOn = res.shinyBuff > 1;
     const actual = berryOn ? boost : nat;
-    const actualLabel = berryOn ? '按你现在（已吃星桃）' : '按你现在（没吃星桃）';
-    const rows = (res.natural || [])
-      .slice(0, 6)
-      .map(
-        (h, i) =>
-          `<div class="pcwr-pred-card"><b>自然闪 #${i + 1} · 约 ${h.remaining} 场后</b></div>`,
-      )
-      .join('');
-    const berryRows = (res.berryOnly || [])
-      .slice(0, 4)
-      .map(
-        (h, i) =>
-          `<div class="pcwr-pred-card"><b>星桃专属 #${i + 1} · 约 ${h.remaining} 场后</b></div>`,
-      )
+    const actualLabel = berryOn ? '已吃星桃' : '未吃星桃';
+    // Unified upcoming list (boosted order = chronologic); max 2–3 rows.
+    const hits = (res.boosted || []).slice(0, SHINY_SHOW);
+    const hitRows = hits
+      .map((h, i) => {
+        const kind = shinyHitKind(h, res);
+        const kindCls = kind === '自然' ? 'nat' : 'berry';
+        return (
+          `<div class="pcwr-pred-row">` +
+          `<span class="pcwr-pred-idx">#${i + 1}</span>` +
+          `<span class="pcwr-pred-main">约 <b class="pcwr-pct">${h.remaining}</b> 场后</span>` +
+          `<span class="pcwr-pred-tag ${kindCls}">${kind}</span>` +
+          `</div>`
+        );
+      })
       .join('');
     const shinyExtra = [res.note, res.tip].filter(Boolean).join('\n');
+    const summary =
+      `下一闪 <span class="pcwr-pct">${actual != null ? actual : '—'}</span> 场` +
+      ` · 自然 ${nat != null ? nat : '—'}` +
+      ` · 星桃 ${berryOnly != null ? berryOnly : '—'}` +
+      ` · ${esc(actualLabel)}`;
     return `<div class="pcwr-predict">
       ${predictRefreshBar()}
       <div class="pcwr-pred-h">野外闪光 · ${esc(res.regionName || '当前地区')} · ${esc(rateTxt)}${
-        berryOn ? ' · 星桃果生效中' : ''
+        berryOn ? ' · 星桃中' : ''
       }${shinyExtra ? ` ${infoTipHtml(shinyExtra, '闪光说明')}` : ''}</div>
-      <div class="pcwr-row"><span class="pcwr-label">${esc(actualLabel)}</span>${
-        actual != null
-          ? `下一只闪光大约再打 <span class="pcwr-pct">${actual}</span> 场`
-          : '很远，暂未算到'
+      <div class="pcwr-pred-summary">${summary}</div>
+      <div class="pcwr-pred-h">接下来 ${hits.length || 0}/${SHINY_SHOW}</div>
+      <div class="pcwr-pred-dense">${
+        hitRows || '<div class="pcwr-row pcwr-dim">暂未算到</div>'
       }</div>
-      <div class="pcwr-row"><span class="pcwr-label">下一只自然闪</span>${
-        nat != null ? `约 <span class="pcwr-pct">${nat}</span> 场（不吃也会）` : '—'
-      }</div>
-      <div class="pcwr-row"><span class="pcwr-label">下一只星桃专属</span>${
-        berryOnly != null
-          ? `约 <span class="pcwr-pct">${berryOnly}</span> 场（必须吃星桃）`
-          : '近期没有'
-      }</div>
-      <div class="pcwr-pred-h">自然闪（不吃星桃也会出）</div>
-      <div class="pcwr-pred-list">${rows || '<div class="pcwr-row pcwr-dim">暂无</div>'}</div>
-      <div class="pcwr-pred-h">星桃专属（只有吃了才闪）</div>
-      <div class="pcwr-pred-list">${berryRows || '<div class="pcwr-row pcwr-dim">近期没有</div>'}</div>
       ${fossilsSectionHtml()}
     </div>`;
   }
@@ -212,12 +214,18 @@
             : ''
         }</div>`
       : '';
-    return `<div class="pcwr-pred-card${farm.now ? ' pcwr-stone-now' : farm.timeOk ? ' pcwr-stone-soon' : ''}">
+    const placeShort = places || (s.hint ? String(s.hint) : '');
+    const metaBits = [
+      kindLabel(s.kind),
+      when,
+      next,
+      !s.complete ? own : '',
+      placeShort ? `地点 ${placeShort}` : '',
+    ].filter(Boolean);
+    return `<div class="pcwr-pred-card pcwr-stone-row${farm.now ? ' pcwr-stone-now' : farm.timeOk ? ' pcwr-stone-soon' : ''}">
       <div class="pcwr-stone-title"><b>${esc(s.name)}</b>${badge}${tip}</div>
       ${farm.detail ? `<div class="pcwr-stone-status">${esc(farm.detail)}</div>` : ''}
-      <div class="pcwr-pred-meta">${esc(kindLabel(s.kind))}${when ? ` · ${esc(when)}` : ''} · ${esc(next)}</div>
-      ${!s.complete ? `<div class="pcwr-pred-meta">${esc(own)}</div>` : ''}
-      ${where ? `<div class="pcwr-pred-meta">${esc(where)}</div>` : ''}
+      <div class="pcwr-pred-meta">${esc(metaBits.join(' · '))}</div>
       ${recommend}
       ${goWin}
     </div>`;
@@ -339,7 +347,7 @@
         <div class="pcwr-pred-meta">闪光含野外与化石。超级石分野外与超级团体战；时段未到会显示大约几小时后。无固定道路的石（如班基拉斯）任意处打赢目标精灵即计次。</div></div>
       <div class="pcwr-pred-card"><b>图鉴</b>
         <div class="pcwr-pred-meta">收集看图鉴收录（进化过即算），与游戏 ✨×2 一致；达成后仅本区野外/化石异色 ×2。</div></div>
-      <div class="pcwr-pred-meta">拖标题栏移动面板；尺寸固定。点精灵格复制中文名。工具栏图标打开说明（无后台脚本）；助手在游戏页右下角。</div>
+      <div class="pcwr-pred-meta">拖标题栏移动面板；尺寸固定。点精灵格复制中文名。工具栏图标打开说明（无后台脚本）；助手在顶栏「支持」按钮旁边。</div>
     </div>`;
   }
 

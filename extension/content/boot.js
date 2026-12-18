@@ -14,6 +14,7 @@
     PCWR.bridge.exposeDebug({ started: true });
     PCWR.wasmHost?.exposeDebug?.();
     // Keep fab alive across SPA route swaps; refresh open panel when idle.
+    // Closed: still refresh shiny neon on the topbar button.
     setInterval(() => {
       if (!document.getElementById('pcwr-root')) {
         try {
@@ -21,8 +22,14 @@
         } catch {}
         return;
       }
-      if (!PCWR.ui.state.open || PCWR.wasmHost?.busy?.() || PCWR.sim?.busy?.()) return;
-      PCWR.ui.render();
+      if (PCWR.wasmHost?.busy?.() || PCWR.sim?.busy?.()) return;
+      if (PCWR.ui.state.open) {
+        PCWR.ui.render();
+        return;
+      }
+      try {
+        PCWR.ui.syncFabShinyNeon?.();
+      } catch {}
     }, 4000);
   }
 

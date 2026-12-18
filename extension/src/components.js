@@ -115,7 +115,7 @@
     }
   }
 
-  /** Floating launcher (keeps #pcwr-fab for CSS / geo). */
+  /** Legacy floating launcher tag (panel entry is now a topbar `button#pcwr-fab`). */
   class PcwrFab extends HTMLElement {
     connectedCallback() {
       if (!this.id) this.id = 'pcwr-fab';
@@ -151,6 +151,7 @@
       this.classList.add('pcwr-tabs');
       if (!this.hasAttribute('role')) this.setAttribute('role', 'tablist');
       if (this.hasAttribute('predict')) this.classList.add('predict');
+      if (this.hasAttribute('primary')) this.classList.add('primary');
     }
   }
 
