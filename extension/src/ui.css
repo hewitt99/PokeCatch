@@ -261,7 +261,8 @@
   border-bottom: 1px solid var(--pcwr-line);
 }
 
-#pcwr-panel .pcwr-tabs {
+#pcwr-panel .pcwr-tabs,
+#pcwr-panel pcwr-tab-bar.pcwr-tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 2px;
@@ -272,11 +273,14 @@
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
-#pcwr-panel .pcwr-tabs.predict {
+#pcwr-panel .pcwr-tabs.predict,
+#pcwr-panel pcwr-tab-bar.pcwr-tabs.predict {
   grid-template-columns: repeat(3, 1fr);
 }
 
-#pcwr-panel .pcwr-tabs button {
+#pcwr-panel .pcwr-tabs button,
+#pcwr-panel .pcwr-tabs pcwr-chip,
+#pcwr-panel .pcwr-tabs .pcwr-chip {
   height: 28px;
   border: 0;
   border-radius: 6px;
@@ -285,16 +289,21 @@
   font-weight: 600;
   font-size: 12.5px;
   cursor: pointer;
+  justify-content: center;
   transition: background var(--pcwr-ease), color var(--pcwr-ease),
     box-shadow var(--pcwr-ease);
 }
 
-#pcwr-panel .pcwr-tabs button:hover {
+#pcwr-panel .pcwr-tabs button:hover,
+#pcwr-panel .pcwr-tabs pcwr-chip:hover,
+#pcwr-panel .pcwr-tabs .pcwr-chip:hover {
   background: rgba(227, 226, 230, 0.06);
   color: var(--pcwr-text);
 }
 
-#pcwr-panel .pcwr-tabs button.on {
+#pcwr-panel .pcwr-tabs button.on,
+#pcwr-panel .pcwr-tabs pcwr-chip.on,
+#pcwr-panel .pcwr-tabs .pcwr-chip.on {
   color: var(--pcwr-on-acc);
   background: var(--pcwr-acc);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset,
@@ -350,6 +359,45 @@
   border-color: var(--pcwr-outline);
 }
 
+/* Custom elements default to inline; force layout boxes. */
+#pcwr-root pcwr-pill-bar,
+#pcwr-root pcwr-chip-group,
+#pcwr-root pcwr-candy-type,
+#pcwr-root pcwr-tabs-wrap,
+#pcwr-root pcwr-tab-bar,
+#pcwr-root pcwr-fight,
+#pcwr-root pcwr-fight-head {
+  display: block;
+}
+
+#pcwr-root pcwr-actions,
+#pcwr-root pcwr-panes,
+#pcwr-root pcwr-subpanes {
+  display: flex;
+}
+
+#pcwr-root pcwr-pane-body {
+  display: block;
+}
+
+#pcwr-root pcwr-fab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+#pcwr-root pcwr-panel {
+  box-sizing: border-box;
+}
+
+#pcwr-root pcwr-chip,
+#pcwr-root pcwr-badge {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+}
+
 #pcwr-panel .pcwr-pills {
   display: flex;
   flex-wrap: wrap;
@@ -357,7 +405,8 @@
   margin: 0 0 8px;
 }
 
-#pcwr-panel .pcwr-pills button {
+#pcwr-panel .pcwr-pills pcwr-chip,
+#pcwr-panel .pcwr-pills .pcwr-chip {
   height: 24px;
   padding: 0 10px;
   border: 1px solid var(--pcwr-line);
@@ -368,12 +417,14 @@
   cursor: pointer;
 }
 
-#pcwr-panel .pcwr-pills button:hover {
+#pcwr-panel .pcwr-pills pcwr-chip:hover,
+#pcwr-panel .pcwr-pills .pcwr-chip:hover {
   color: var(--pcwr-text);
   background: rgba(227, 226, 230, 0.06);
 }
 
-#pcwr-panel .pcwr-pills button.on {
+#pcwr-panel .pcwr-pills pcwr-chip.on,
+#pcwr-panel .pcwr-pills .pcwr-chip.on {
   color: var(--pcwr-text);
   background: rgba(125, 206, 160, 0.14);
   border-color: rgba(125, 206, 160, 0.45);
@@ -389,7 +440,8 @@
   margin-bottom: 8px;
 }
 
-#pcwr-panel .pcwr-fight-h {
+#pcwr-panel .pcwr-fight-h,
+#pcwr-panel pcwr-fight-head.pcwr-fight-h {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -458,6 +510,57 @@
 #pcwr-panel .pcwr-badge.muted {
   color: var(--pcwr-muted);
   background: rgba(142, 144, 153, 0.14);
+}
+
+#pcwr-panel .pcwr-candy-type {
+  margin: 6px 0 8px;
+  padding: 8px 8px 6px;
+  border-radius: 8px;
+  background: rgba(232, 192, 122, 0.08);
+  border: 1px solid rgba(232, 192, 122, 0.22);
+}
+
+#pcwr-panel .pcwr-type-chips,
+#pcwr-panel pcwr-chip-group.pcwr-type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+#pcwr-panel .pcwr-type-chips pcwr-chip,
+#pcwr-panel .pcwr-type-chips .pcwr-chip,
+#pcwr-panel .pcwr-type-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(142, 144, 153, 0.35);
+  background: rgba(20, 22, 28, 0.45);
+  color: var(--pcwr-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#pcwr-panel .pcwr-type-chips pcwr-chip:hover,
+#pcwr-panel .pcwr-type-chips .pcwr-chip:hover,
+#pcwr-panel .pcwr-type-chip:hover {
+  border-color: rgba(232, 192, 122, 0.55);
+}
+
+#pcwr-panel .pcwr-type-chips pcwr-chip.on,
+#pcwr-panel .pcwr-type-chips .pcwr-chip.on,
+#pcwr-panel .pcwr-type-chip.on {
+  color: #1a1408;
+  background: #e8c07a;
+  border-color: #e8c07a;
+}
+
+#pcwr-panel .pcwr-type-reset {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
 }
 
 #pcwr-panel .pcwr-head-metric {
@@ -749,7 +852,8 @@
   text-shadow: 0 0 12px rgba(255, 180, 171, 0.25);
 }
 
-#pcwr-panel .pcwr-actions {
+#pcwr-panel .pcwr-actions,
+#pcwr-panel pcwr-actions.pcwr-actions {
   display: flex;
   gap: 6px;
   margin-top: 8px;
@@ -946,7 +1050,9 @@
 }
 
 #pcwr-panel .pcwr-panes,
-#pcwr-panel .pcwr-subpanes {
+#pcwr-panel .pcwr-subpanes,
+#pcwr-panel pcwr-panes.pcwr-panes,
+#pcwr-panel pcwr-subpanes.pcwr-subpanes {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -958,7 +1064,11 @@
 }
 
 #pcwr-panel .pcwr-panes button,
-#pcwr-panel .pcwr-subpanes button {
+#pcwr-panel .pcwr-subpanes button,
+#pcwr-panel .pcwr-panes pcwr-chip,
+#pcwr-panel .pcwr-subpanes pcwr-chip,
+#pcwr-panel .pcwr-panes .pcwr-chip,
+#pcwr-panel .pcwr-subpanes .pcwr-chip {
   height: 24px;
   padding: 0 8px;
   border-radius: 999px;
@@ -971,13 +1081,21 @@
 }
 
 #pcwr-panel .pcwr-panes button:hover,
-#pcwr-panel .pcwr-subpanes button:hover {
+#pcwr-panel .pcwr-subpanes button:hover,
+#pcwr-panel .pcwr-panes pcwr-chip:hover,
+#pcwr-panel .pcwr-subpanes pcwr-chip:hover,
+#pcwr-panel .pcwr-panes .pcwr-chip:hover,
+#pcwr-panel .pcwr-subpanes .pcwr-chip:hover {
   background: rgba(227, 226, 230, 0.06);
   color: var(--pcwr-text);
 }
 
 #pcwr-panel .pcwr-panes button.on,
-#pcwr-panel .pcwr-subpanes button.on {
+#pcwr-panel .pcwr-subpanes button.on,
+#pcwr-panel .pcwr-panes pcwr-chip.on,
+#pcwr-panel .pcwr-subpanes pcwr-chip.on,
+#pcwr-panel .pcwr-panes .pcwr-chip.on,
+#pcwr-panel .pcwr-subpanes .pcwr-chip.on {
   color: var(--pcwr-text);
   background: rgba(246, 196, 69, 0.16);
   border-color: rgba(246, 196, 69, 0.4);

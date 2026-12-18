@@ -607,16 +607,85 @@
     return out;
   }
 
+  const CANDY_TYPES = [
+    'normal',
+    'fire',
+    'water',
+    'grass',
+    'electric',
+    'ice',
+    'fighting',
+    'poison',
+    'ground',
+    'flying',
+    'psychic',
+    'bug',
+    'rock',
+    'ghost',
+    'dragon',
+    'dark',
+    'steel',
+    'fairy',
+  ];
+
+  /** Manual override when Cloud day type is missing or wrong. Cleared on day change. */
+  let candyTypePick = null;
+  let candyTypePickDay = null;
+
+  function candyTypes() {
+    try {
+      const list = PCWR.bridge.ns()?.CandyRun?.TYPES;
+      if (Array.isArray(list) && list.length) return list.filter((t) => typeof t === 'string');
+    } catch {}
+    return CANDY_TYPES.slice();
+  }
+
+  function isCandyType(type) {
+    return !!type && candyTypes().includes(type);
+  }
+
+  function syncedCandyToday() {
+    try {
+      const t = PCWR.bridge.ns()?.CandyRun?.today?.();
+      if (t && isCandyType(t.type)) return t;
+    } catch {}
+    return null;
+  }
+
+  function setCandyTypePick(type) {
+    if (type == null || type === '') {
+      candyTypePick = null;
+      return null;
+    }
+    if (!isCandyType(type)) return candyTypePick;
+    candyTypePick = type;
+    try {
+      candyTypePickDay =
+        PCWR.bridge.ns()?.CandyRun?.dayKey?.() ||
+        syncedCandyToday()?.day ||
+        candyTypePickDay;
+    } catch {}
+    return candyTypePick;
+  }
+
+  function candyTypePickOf() {
+    const day =
+      PCWR.bridge.ns()?.CandyRun?.dayKey?.() || syncedCandyToday()?.day || '';
+    if (candyTypePick && candyTypePickDay && day && candyTypePickDay !== day) {
+      candyTypePick = null;
+      candyTypePickDay = null;
+    }
+    return isCandyType(candyTypePick) ? candyTypePick : null;
+  }
+
+  /** Effective day type: manual pick wins, else Cloud sync. Never invent a default. */
+  function effectiveCandyType() {
+    return candyTypePickOf() || syncedCandyToday()?.type || null;
+  }
+
   /** Candy Factory day type ready (Cloud.candy / CandyRun.today). */
   function candyReady() {
-    try {
-      const CR = PCWR.bridge.ns()?.CandyRun;
-      if (!CR) return false;
-      const t = CR.today?.();
-      return !!(t && t.type);
-    } catch {
-      return false;
-    }
+    return !!syncedCandyToday();
   }
 
   /** Unlocked but day type not synced yet. */
@@ -674,6 +743,12 @@
       fairy: '妖精',
     };
     return ZH[type] || type;
+  }
+
+  /** Card / pill reminder: 「今日火系」. */
+  function typeDayLabel(type) {
+    const zh = typeLabel(type);
+    return zh ? `今日${zh}系` : '';
   }
 
   const UNDER_THEME_ZH = {
@@ -774,31 +849,46 @@
         },
       ];
     }
-    if (!candyReady()) return [];
     try {
-      const day = CR.dayKey?.() || CR.today?.()?.day || '';
-      const type = CR.today?.()?.type || '';
+      const synced = syncedCandyToday();
+      const day = CR.dayKey?.() || synced?.day || '';
+      const pick = candyTypePickOf();
+      const type = pick || synced?.type || '';
+      const needType = !type;
       const best = +CR.best?.() || 0;
       const starts = typeof CR.starts === 'function' ? CR.starts() : [1];
       const start = Math.min(...(starts?.length ? starts : [1]));
       const done = !!CR.playedToday?.();
       const typeZh = typeLabel(type);
+      const typeDay = typeDayLabel(type);
+      const typeSource = pick ? 'manual' : synced ? 'sync' : 'none';
       return [
         {
           kind: 'candy',
-          key: `candy:${day}:${type}:${start}`,
+          key: type
+            ? `candy:${day}:${type}:${start}`
+            : `candy:${day || 'pending'}:need-type`,
           team: 'candy',
           day,
-          type,
+          type: type || null,
+          typeZh,
+          typeDay,
+          typeSource,
+          needType,
+          syncedType: synced?.type || null,
           start,
           best,
           done,
-          off: false,
-          title: '糖果工厂',
+          off: needType,
+          title: typeDay ? `糖果工厂 · ${typeDay}` : '糖果工厂 · 请选日属性',
           subtitle: PCWR.place.formatWhere({
             gym: '糖果工厂',
             extra: [
-              typeZh ? `今日 ${typeZh}` : '',
+              needType
+                ? '无法同步今日属性，请手动选择后再计算'
+                : typeSource === 'manual'
+                  ? `手动 ${typeDay}`
+                  : `同步 ${typeDay}`,
               best ? `最佳 ${best} 层` : '尚无记录',
               done ? '今日已打' : '可挑战',
             ],
@@ -899,6 +989,12 @@
     candyReady,
     candyPending,
     syncCandy,
+    candyTypes,
+    typeLabel,
+    typeDayLabel,
+    effectiveCandyType,
+    setCandyTypePick,
+    candyTypePickOf,
     legMegaReady,
     legMegaPending,
     syncLegMega,

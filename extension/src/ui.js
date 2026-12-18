@@ -103,12 +103,8 @@
           else state.panes[key] = 'now';
         }
         if (row.target && !state.targetLane[key]) {
-          const lanes = row.target?.lanes || [];
           state.targetLane[key] =
-            lanes.find((l) => l.lane === 'mid' && !l.none && !l.off)?.lane ||
-            lanes.find((l) => l.ok)?.lane ||
-            lanes.find((l) => l.lane === 'mid')?.lane ||
-            lanes[0]?.lane;
+            pickDefaultTargetLane(row.target?.lanes) || undefined;
         }
       }
       if (state.trainResult == null && PCWR.cache.loadTrain) {
@@ -255,13 +251,8 @@
     if (kind === 'target') {
       state.results[key] = { ...prev, target: hit.payload };
       state.panes[key] = 'target';
-      const lanes = hit.payload?.lanes || [];
       state.targetLane[key] =
-        lanes.find((l) => l.lane === 'mid' && !l.none && !l.off)?.lane ||
-        lanes.find((l) => l.ok)?.lane ||
-        lanes.find((l) => l.lane === 'mid')?.lane ||
-        lanes[0]?.lane ||
-        state.targetLane[key];
+        pickDefaultTargetLane(hit.payload?.lanes) || state.targetLane[key];
     } else if (kind === 'recommend') {
       state.results[key] = { ...prev, recommend: hit.payload };
       state.panes[key] = 'recommend';
@@ -443,6 +434,46 @@
       .replace(/"/g, '&quot;');
   }
 
+  /** Usable target lane (has a searchable result, not locked/failed). */
+  function targetLaneUsable(l) {
+    return !!(l && !l.none && !l.off && !l.failed && !l.shut);
+  }
+
+  /**
+   * Default target-lane pick: cheapest ≥90% first (easy→ceiling order),
+   * else best wins/prog among usable lanes. Avoids sticking on mid=0% for
+   * hard Tuesday legmega while ceiling/hard actually has signal.
+   */
+  function pickDefaultTargetLane(lanes) {
+    const list = (lanes || []).filter(Boolean);
+    if (!list.length) return null;
+    const ok = list.find((l) => l.ok && targetLaneUsable(l));
+    if (ok) return ok.lane;
+    const pool = list.filter(targetLaneUsable);
+    const cands = (pool.length ? pool : list).map((l, i) => ({ l, i }));
+    cands.sort((a, b) => {
+      const wa = +(a.l.team?.wins ?? 0);
+      const wb = +(b.l.team?.wins ?? 0);
+      if (wb !== wa) return wb - wa;
+      const pa = +(a.l.team?.prog ?? 0);
+      const pb = +(b.l.team?.prog ?? 0);
+      if (pb !== pa) return pb - pa;
+      return a.i - b.i;
+    });
+    return cands[0].l.lane;
+  }
+
+  function targetLaneChipLabel(l) {
+    if (!l) return '';
+    const mark = l.ok ? '✓ ' : '';
+    const pct = l.team?.pct;
+    if (pct != null && l.team?.n) return `${mark}${l.label} ${pct}%`;
+    if (l.team?.n != null && l.team?.wins != null) {
+      return `${mark}${l.label} ${l.team.wins}/${l.team.n}`;
+    }
+    return `${mark}${l.label}`;
+  }
+
   /** Long explanatory copy → hover/focus tip; keep decision digits inline. */
   function infoTipHtml(text, ariaLabel = '说明') {
     if (!text) return '';
@@ -582,6 +613,11 @@
     return counts;
   }
 
+  function candyTypeDayHint(fights) {
+    const candy = (fights || []).find((f) => f?.kind === 'candy' && f.typeDay);
+    return candy?.typeDay || '';
+  }
+
   function eventPillsHtml(fights) {
     const counts = eventFilterCounts(fights);
     const cur = EVENT_FILTER_IDS.has(state.eventFilter)
@@ -589,17 +625,29 @@
       : 'all';
     if (cur !== 'all' && !(counts[cur] > 0)) state.eventFilter = 'all';
     const active = state.eventFilter || 'all';
-    let html = `<div class="pcwr-pills" role="tablist" aria-label="活动筛选">`;
+    const candyDay = candyTypeDayHint(fights);
+    const chip = PCWR.components?.chipHtml;
+    let html = `<pcwr-pill-bar aria-label="活动筛选">`;
     for (const f of EVENT_FILTERS) {
       const n = counts[f.id] || 0;
       if (f.id !== 'all' && n === 0) continue;
-      html += `<button type="button" data-event-filter="${esc(f.id)}" class="${
-        f.id === active ? 'on' : ''
-      }" role="tab" aria-selected="${f.id === active ? 'true' : 'false'}">${esc(
-        f.label,
-      )}${f.id === 'all' ? '' : ` ${n}`}</button>`;
+      const label =
+        f.id === 'candy' && candyDay ? `糖果·${candyDay}` : f.label;
+      const text = f.id === 'all' ? label : `${label} ${n}`;
+      html += chip
+        ? chip({
+            label: text,
+            on: f.id === active,
+            role: 'tab',
+            dataset: { 'event-filter': f.id },
+          })
+        : `<button type="button" data-event-filter="${esc(f.id)}" class="${
+            f.id === active ? 'on' : ''
+          }" role="tab" aria-selected="${f.id === active ? 'true' : 'false'}">${esc(
+            text,
+          )}</button>`;
     }
-    html += `</div>`;
+    html += `</pcwr-pill-bar>`;
     return html;
   }
 
@@ -609,6 +657,9 @@
     }
     if (fight.kind === 'raid' && fight.done) {
       return { text: '已捕获', tone: 'muted' };
+    }
+    if (fight.kind === 'candy' && fight.needType) {
+      return { text: '请选属性', tone: 'warn' };
     }
     if (fight.kind === 'candy' && fight.done) {
       return { text: '今日已打', tone: 'muted' };
@@ -685,11 +736,20 @@
     loadUiPref();
     const root = document.createElement('div');
     root.id = 'pcwr-root';
+    const ver = PCWR.VERSION || '';
+    const tab = (id, label) =>
+      PCWR.components?.chipHtml
+        ? PCWR.components.chipHtml({
+            label,
+            role: 'tab',
+            dataset: { tab: id },
+          })
+        : `<button type="button" data-tab="${id}">${label}</button>`;
     root.innerHTML = `
-      <button type="button" id="pcwr-fab" title="PokeCatch 助手 ${PCWR.VERSION || ''}（可拖动）">助手</button>
-      <div id="pcwr-panel" aria-label="PokeCatch 助手 ${PCWR.VERSION || ''}">
+      <pcwr-fab id="pcwr-fab" title="PokeCatch 助手 ${ver}（可拖动）">助手</pcwr-fab>
+      <pcwr-panel id="pcwr-panel" aria-label="PokeCatch 助手 ${ver}">
         <div class="pcwr-head">
-          <b>PokeCatch 助手 <span class="pcwr-ver">v${PCWR.VERSION || ''}</span></b>
+          <b>PokeCatch 助手 <span class="pcwr-ver">v${ver}</span></b>
           <div class="pcwr-head-acts">
             <div class="pcwr-build-wrap" hidden>
               <button type="button" data-act="build-notice" class="pcwr-build-btn" aria-expanded="false">!</button>
@@ -699,21 +759,21 @@
             <button type="button" data-act="close" title="关闭">×</button>
           </div>
         </div>
-        <div class="pcwr-tabs-wrap">
-          <div class="pcwr-tabs">
-            <button type="button" data-tab="zone">传说</button>
-            <button type="button" data-tab="league">联盟</button>
-            <button type="button" data-tab="event">活动</button>
-            <button type="button" data-tab="train">练级</button>
-          </div>
-          <div class="pcwr-tabs predict">
-            <button type="button" data-tab="shiny">闪光</button>
-            <button type="button" data-tab="stones">超级石</button>
-            <button type="button" data-tab="dex">收集</button>
-          </div>
-        </div>
+        <pcwr-tabs-wrap>
+          <pcwr-tab-bar aria-label="战斗与养成">
+            ${tab('zone', '传说')}
+            ${tab('league', '联盟')}
+            ${tab('event', '活动')}
+            ${tab('train', '练级')}
+          </pcwr-tab-bar>
+          <pcwr-tab-bar predict aria-label="资源预测">
+            ${tab('shiny', '闪光')}
+            ${tab('stones', '超级石')}
+            ${tab('dex', '收集')}
+          </pcwr-tab-bar>
+        </pcwr-tabs-wrap>
         <div class="pcwr-body" id="pcwr-body"></div>
-      </div>
+      </pcwr-panel>
     `;
     document.documentElement.appendChild(root);
 
@@ -920,6 +980,13 @@
     if (mon?.dataset?.name) {
       e.preventDefault();
       copyMonName(mon);
+      return;
+    }
+    const candyTypeBtn = e.target.closest('[data-candy-type]');
+    if (candyTypeBtn) {
+      const ty = candyTypeBtn.dataset.candyType || '';
+      PCWR.fights.setCandyTypePick?.(ty === 'clear' ? null : ty);
+      render();
       return;
     }
     const t = e.target.closest(
@@ -1248,12 +1315,7 @@
       const target = await PCWR.wasmHost.searchTarget(fight, { onProgress });
       state.results[key] = { ...prev, target };
       state.panes[key] = 'target';
-      const lanes = target?.lanes || [];
-      state.targetLane[key] =
-        lanes.find((l) => l.lane === 'mid' && !l.none && !l.off)?.lane ||
-        lanes.find((l) => l.ok)?.lane ||
-        lanes.find((l) => l.lane === 'mid')?.lane ||
-        lanes[0]?.lane;
+      state.targetLane[key] = pickDefaultTargetLane(target?.lanes) || undefined;
       const liveFp = PCWR.cache?.fingerprint?.('target', fight) || fp;
       PCWR.cache?.set?.(key, 'target', liveFp, target);
       setCacheMeta(key, 'target', liveFp, Date.now());
@@ -1650,19 +1712,25 @@
     const lanes = target.lanes || [];
     if (!lanes.length) return `<div class="pcwr-row">无结果</div>`;
     const cur =
-      state.targetLane[fight.key] ||
-      lanes.find((l) => l.lane === 'mid')?.lane ||
-      lanes.find((l) => l.ok)?.lane ||
-      lanes[0].lane;
+      state.targetLane[fight.key] || pickDefaultTargetLane(lanes) || lanes[0].lane;
     if (!state.targetLane[fight.key]) state.targetLane[fight.key] = cur;
     const lane = lanes.find((l) => l.lane === cur) || lanes[0];
-    let html = `<div class="pcwr-subpanes">`;
+    const chip = PCWR.components?.chipHtml;
+    let html = `<pcwr-subpanes aria-label="目标档位">`;
     for (const l of lanes) {
-      html += `<button type="button" data-tlane="${esc(l.lane)}" class="${
-        l.lane === lane.lane ? 'on' : ''
-      }">${esc(l.label)}</button>`;
+      const label = targetLaneChipLabel(l);
+      html += chip
+        ? chip({
+            label,
+            on: l.lane === lane.lane,
+            role: 'tab',
+            dataset: { tlane: l.lane },
+          })
+        : `<button type="button" data-tlane="${esc(l.lane)}" class="${
+            l.lane === lane.lane ? 'on' : ''
+          }">${esc(label)}</button>`;
     }
-    html += `</div>`;
+    html += `</pcwr-subpanes>`;
     html += targetLaneBody(lane, fight);
     return html;
   }
@@ -1897,13 +1965,21 @@
       ...(hasRecommend ? [{ id: 'recommend', label: '推荐' }] : []),
     ];
     if (tabs.length <= 1) return '';
-    let html = `<div class="pcwr-panes">`;
+    const chip = PCWR.components?.chipHtml;
+    let html = `<pcwr-panes aria-label="结果分栏">`;
     for (const t of tabs) {
-      html += `<button type="button" data-pane="${t.id}" class="${
-        t.id === cur ? 'on' : ''
-      }">${t.label}</button>`;
+      html += chip
+        ? chip({
+            label: t.label,
+            on: t.id === cur,
+            role: 'tab',
+            dataset: { pane: t.id },
+          })
+        : `<button type="button" data-pane="${t.id}" class="${
+            t.id === cur ? 'on' : ''
+          }">${t.label}</button>`;
     }
-    html += `</div>`;
+    html += `</pcwr-panes>`;
     return html;
   }
 
@@ -1913,6 +1989,8 @@
     const prog = busy
       ? `<div class="pcwr-row" data-prog="${esc(fight.key)}">${esc(progText(state.progress))}</div>`
       : '';
+
+    const candyTypeBlock = candyTypePickerHtml(fight);
 
     if (!res && !busy) {
       if (fight.kind === 'candy' && fight.locked) {
@@ -1929,6 +2007,7 @@
       }
       return (
         prog +
+        candyTypeBlock +
         teamPaneBody(fight, null, 'now') +
         actionsHtml(fight)
       );
@@ -1995,10 +2074,56 @@
 
     return (
       prog +
+      candyTypeBlock +
       cacheNoteHtml(fight.key) +
       panesBar(fight, res) +
-      `<div class="pcwr-pane-body">${teamPaneBody(fight, res, show)}</div>` +
+      `<pcwr-pane-body>${teamPaneBody(fight, res, show)}</pcwr-pane-body>` +
       actionsHtml(fight)
+    );
+  }
+
+  function candyTypePickerHtml(fight) {
+    if (fight?.kind !== 'candy' || fight.locked) return '';
+    const types = PCWR.fights.candyTypes?.() || [];
+    const cur = fight.type || '';
+    const synced = fight.syncedType || '';
+    const chip = PCWR.components?.chipHtml;
+    const chips = types
+      .map((ty) => {
+        const zh = PCWR.fights.typeLabel?.(ty) || ty;
+        if (chip) {
+          return chip({
+            label: zh,
+            value: ty,
+            on: ty === cur,
+            dataset: { 'candy-type': ty },
+          });
+        }
+        return `<button type="button" class="pcwr-type-chip ${
+          ty === cur ? 'on' : ''
+        }" data-candy-type="${esc(ty)}" aria-pressed="${
+          ty === cur ? 'true' : 'false'
+        }">${esc(zh)}</button>`;
+      })
+      .join('');
+    const status = !cur
+      ? '未选定 — 无法计算（勿用错误属性硬算）'
+      : fight.typeSource === 'manual'
+        ? `当前手动：${fight.typeDay || cur}（可改）`
+        : `当前同步：${fight.typeDay || cur}（不对可改）`;
+    const reset =
+      fight.typeSource === 'manual' && synced
+        ? `<button type="button" class="ghost pcwr-type-reset" data-candy-type="clear">用回同步 ${esc(
+            PCWR.fights.typeDayLabel?.(synced) || synced,
+          )}</button>`
+        : '';
+    return (
+      `<pcwr-candy-type>` +
+      `<div class="pcwr-row"><span class="pcwr-label">敌方日属性</span>` +
+      `<span class="pcwr-label">${esc(status)}</span></div>` +
+      `<pcwr-chip-group class="pcwr-type-chips" aria-label="糖果工厂日属性">${chips}</pcwr-chip-group>` +
+      `<div class="pcwr-row"><span class="pcwr-label">己方不限属性 · 优先克制所选敌方</span>${reset}</div>` +
+      `</pcwr-candy-type>`
     );
   }
 
@@ -2046,14 +2171,14 @@
     const recommendBtn = wantTarget
       ? `<button type="button" data-recommend="${esc(fight.key)}" ${busy ? 'disabled' : ''}>推荐</button>`
       : '';
-    return `<div class="pcwr-actions">
+    return `<pcwr-actions>
       <button type="button" class="primary" data-calc="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${calcLabel}</button>
       <button type="button" data-best="${esc(fight.key)}" ${busy || locked ? 'disabled' : ''}>${bestLabel}</button>
       ${targetBtn}
       ${recommendBtn}
       ${recalc.join('')}
       ${thisBusy ? `<button type="button" data-act="stop">停止</button>` : ''}
-    </div>`;
+    </pcwr-actions>`;
   }
 
   function fightCard(fight) {
@@ -2073,13 +2198,30 @@
         : '';
     const badge = fightStatusBadge(fight);
     const metric = fightHeadlineMetric(fight);
-    return `<div class="pcwr-fight" data-key="${esc(fight.key)}">
-      <div class="pcwr-fight-h">
+    const badgeHtml = PCWR.components?.badgeHtml;
+    const typeDay =
+      fight.kind === 'candy' && fight.typeDay
+        ? badgeHtml
+          ? badgeHtml(
+              fight.typeDay,
+              'warn',
+              '敌方为今日属性；己方不限属性，优先克制',
+            )
+          : `<span class="pcwr-badge warn" title="敌方为今日属性；己方不限属性，优先克制">${esc(
+              fight.typeDay,
+            )}</span>`
+        : '';
+    const statusBadge = badgeHtml
+      ? badgeHtml(badge.text, badge.tone)
+      : `<span class="pcwr-badge ${esc(badge.tone)}">${esc(badge.text)}</span>`;
+    return `<pcwr-fight data-key="${esc(fight.key)}">
+      <pcwr-fight-head>
         ${img ? `<img src="${esc(img)}" alt="" />` : ''}
         <div class="pcwr-meta">
           <div class="pcwr-meta-top">
             <b>${esc(fight.title)}</b>
-            <span class="pcwr-badge ${esc(badge.tone)}">${esc(badge.text)}</span>
+            ${typeDay}
+            ${statusBadge}
           </div>
           <span class="pcwr-sub">${esc(fight.subtitle || '')}</span>
         </div>
@@ -2091,9 +2233,9 @@
           }
           ${metric.age ? `<span class="pcwr-cache-age">${esc(metric.age)}</span>` : ''}
         </div>
-      </div>
+      </pcwr-fight-head>
       ${resultHtml(fight)}
-    </div>`;
+    </pcwr-fight>`;
   }
 
   function emptyMsg(tab) {
@@ -2307,7 +2449,7 @@
     const busyBtn = PCWR.wasmHost.busy();
     const hasCached =
       !!state.trainCacheMeta?.at && res && !res.failed && !res.none;
-    const actions = `<div class="pcwr-actions pcwr-actions-top pcwr-train-actions">
+    const actions = `<pcwr-actions top class="pcwr-train-actions">
       <button type="button" data-act="refresh-train" ${busyBtn ? 'disabled' : ''}>刷新队伍</button>
       <button type="button" class="primary" data-act="run-train" ${busyBtn ? 'disabled' : ''}>推荐练级</button>
       ${
@@ -2316,7 +2458,7 @@
           : ''
       }
       ${busy ? `<button type="button" data-act="stop">停止</button>` : ''}
-    </div>`;
+    </pcwr-actions>`;
     return `<div class="pcwr-train" data-key="__train__">${actions}${prog}${trainPartyHtml()}${cacheNote}${body}</div>`;
   }
 
@@ -2365,8 +2507,10 @@
     const body = document.getElementById('pcwr-body');
     if (!panel || !body) return;
     panel.classList.toggle('open', state.open);
-    document.querySelectorAll('#pcwr-panel .pcwr-tabs button').forEach((b) => {
-      b.classList.toggle('on', b.dataset.tab === state.tab);
+    document.querySelectorAll('#pcwr-panel .pcwr-tabs [data-tab]').forEach((b) => {
+      const active = b.dataset.tab === state.tab;
+      if (b.tagName === 'PCWR-CHIP') b.on = active;
+      else b.classList.toggle('on', active);
     });
     const helpBtn = panel.querySelector('.pcwr-help-btn');
     helpBtn?.classList.toggle('on', !!state.help);
