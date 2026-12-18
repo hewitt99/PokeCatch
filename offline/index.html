@@ -32,6 +32,12 @@
 
   <p id="storageError" class="notice" role="alert" hidden></p>
 
+  <nav class="kind-bar" aria-label="玩法模式">
+    <fieldset id="kindConfig" class="kind-fieldset" disabled>
+      <div id="kindChips" class="kind-chips" role="group" aria-label="玩法模式"></div>
+    </fieldset>
+  </nav>
+
   <nav class="steps" aria-label="视图切换">
     <button data-step="setup" aria-current="step">01 挑战设置</button>
     <button data-step="report">02 历史结果</button>
@@ -45,9 +51,6 @@
       </div>
       <div class="scroll">
         <fieldset id="config" disabled>
-          <label id="kindLabel">玩法</label>
-          <div id="kindChips" class="chips kind-chips" role="group" aria-labelledby="kindLabel"></div>
-
           <label id="modeLabel">模式</label>
           <div class="segments" role="group" aria-labelledby="modeLabel">
             <button type="button" data-mode="recommend" aria-pressed="true">
@@ -73,6 +76,12 @@
             <label id="themeLabel">地下主题（多选，至多 4）</label>
             <div id="themeChips" class="chips theme-chips" role="group" aria-labelledby="themeLabel"></div>
             <p id="themeHint" class="hint">勾选今天要覆盖的通道；派出后游戏会刷新下一条主题。</p>
+          </div>
+
+          <div id="candyPanel" class="under-panel" hidden>
+            <label id="candyTypeLabel">糖果工厂 · 今日敌方属性（必选）</label>
+            <div id="candyTypeChips" class="chips theme-chips" role="group" aria-labelledby="candyTypeLabel"></div>
+            <p id="candyTypeHint" class="hint">离线无法同步云端日属性，请按游戏内今日属性点选；未选中不可计算。</p>
           </div>
 
           <div id="fightPickBlock">
@@ -119,7 +128,7 @@
               <button type="button" id="clearBanned" class="text" hidden>清空禁用</button>
             </div>
             <div id="bannedList" class="chips"></div>
-            <p class="hint">仅全图鉴推荐：点击结果卡中的精灵禁用该变体（异色 / Mega / 异色Mega 分禁，不连带普通种）。</p>
+            <p id="banHint" class="hint">全图鉴推荐：点「禁用」按变体精确禁用后「按禁用重推」；点卡片或「换非异色」可把异色换成普通种再试算（不连带禁普通种）。</p>
           </div>
 
           <p id="build" class="meta tech build-meta"></p>

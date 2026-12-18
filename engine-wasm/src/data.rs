@@ -64,6 +64,33 @@ pub struct BaseStats {
     pub spe: i32,
 }
 
+/// Shared `being_id` / `species_id` sentinel matching game `"mega"` (one Mega per team).
+pub const MEGA_GROUP_ID: i32 = -1;
+
+fn parse_identity_id(
+    val: &serde_json::Value,
+    fallback: i32,
+    intern: &mut HashMap<String, i32>,
+    next_neg: &mut i32,
+) -> i32 {
+    if let Some(n) = val.as_i64() {
+        return n as i32;
+    }
+    if let Some(s) = val.as_str() {
+        if s == "mega" {
+            return MEGA_GROUP_ID;
+        }
+        if let Some(&existing) = intern.get(s) {
+            return existing;
+        }
+        let assigned = *next_neg;
+        *next_neg -= 1;
+        intern.insert(s.to_string(), assigned);
+        return assigned;
+    }
+    fallback
+}
+
 #[derive(Clone, Debug)]
 pub struct PokemonEntry {
     pub id: i32,
@@ -749,6 +776,10 @@ impl GameData {
         // Pokemon
         let mut pokemon = Vec::new();
         let mut poke_by_id = HashMap::new();
+        let mut being_intern: HashMap<String, i32> = HashMap::new();
+        let mut species_intern: HashMap<String, i32> = HashMap::new();
+        let mut next_being_neg = MEGA_GROUP_ID - 1;
+        let mut next_species_neg = MEGA_GROUP_ID - 1;
         let poke_arr = root["pokemon"]
             .as_array()
             .ok_or_else(|| "pokemon missing".to_string())?;
@@ -811,9 +842,12 @@ impl GameData {
                 mega_stone_tier: p["mega_stone_tier"].as_u64().unwrap_or(0) as u8,
                 is_raid_capture: p["is_raid_capture"].as_bool().unwrap_or(false),
                 base_id: p["base_id"].as_i64().unwrap_or(id as i64) as i32,
-                being_id: p["being_id"].as_i64().unwrap_or(id as i64) as i32,
-                species_id: p["species_id"].as_i64().unwrap_or(id as i64) as i32,
-                single_group: p["single_group"].as_str().map(|s| s.to_string()),
+                being_id: parse_identity_id(&p["being_id"], id, &mut being_intern, &mut next_being_neg),
+                species_id: parse_identity_id(&p["species_id"], id, &mut species_intern, &mut next_species_neg),
+                single_group: p["single_group"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| p["single_group"].as_i64().map(|n| n.to_string())),
                 region: p["region"].as_str().map(|s| s.to_string()),
                 capture_rate: p["capture_rate"].as_i64().unwrap_or(45) as i32,
                 learn_all,

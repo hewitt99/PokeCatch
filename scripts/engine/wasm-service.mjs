@@ -351,9 +351,13 @@ function buildFightSpec(entry, snap, whenMs, shinyBonuses) {
       }));
   } else if (entry.kind === 'candy') {
     const day = s.day || parisDateKey(whenMs);
-    spec.key = `candy:${day}`;
+    const candyType = s.type || entry.type || '';
+    if (!candyType) {
+      throw new Error('糖果工厂缺少日属性 type：请在快照写入 type，或使用 --candy-type');
+    }
+    spec.key = `candy:${day}:${candyType}`;
     spec.candy_day = day;
-    spec.candy_type = s.type || 'fire';
+    spec.candy_type = candyType;
     spec.candy_start = s.start || 1;
     spec.candy_dex_max = s.dexMax || 493;
     spec.candy_max_floor = s.maxFloor || 300;
@@ -577,7 +581,11 @@ export function createWasmService({ poolSize } = {}) {
     check(Number.isFinite(whenMs), `无效的 --when 时间：${input.when}`);
     const whenIso = new Date(whenMs).toISOString();
 
-    const { snap, warnings: snapWarnings } = validateSnapshot(entry, input.snapshot, whenMs, gd.meta);
+    let snapshotIn = input.snapshot;
+    if (input.candyType) {
+      snapshotIn = { ...(snapshotIn && typeof snapshotIn === 'object' ? snapshotIn : {}), type: input.candyType };
+    }
+    const { snap, warnings: snapWarnings } = validateSnapshot(entry, snapshotIn, whenMs, gd.meta);
     const warnings = [...snapWarnings];
 
     const excludeIds = parseExcludeIds(input.exclude);
@@ -626,7 +634,9 @@ export function createWasmService({ poolSize } = {}) {
         rank: row.rank || 0,
         shiny: !!row.shiny,
         taste,
-        ban: [],
+        ban: Array.isArray(snap?.ban?.[row.uid])
+          ? snap.ban[row.uid].map(String)
+          : [],
         away: awaySet.has(row.uid),
       };
     };
