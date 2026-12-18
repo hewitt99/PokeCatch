@@ -584,8 +584,12 @@ async function runPhase2Parity(page, wasm, gameData, seeds) {
       under_start: oracleUnder.pf.start || 150,
       under_best: 179,
       under_dex_max: 151,
-      under_max_floor: 300,
+      // Match CONFIG.UNDERGROUND.FLOORS (was wrongly 300 and capped strong teams).
+      under_max_floor: gameData.config?.UNDERGROUND?.FLOORS || 1000,
       under_force_max_level: true,
+      // freshState oracle has no gym badges → Adventure `_t()` casino off.
+      casino_ok: false,
+      trainer_key: ':',
     };
 
     const tf0 = performance.now();

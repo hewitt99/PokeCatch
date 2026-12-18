@@ -538,6 +538,7 @@ pub fn run_candy_trial(
             data,
             &mut rng,
             budget,
+            fight.casino_ok.unwrap_or(false),
         );
         total_steps += out.steps;
 
@@ -698,6 +699,7 @@ pub fn run_candy_floor_trial(
         data,
         &mut rng,
         20000,
+        fight.casino_ok.unwrap_or(false),
     );
 
     TrialResult {

@@ -217,6 +217,29 @@
     return `${tr.since ?? ''}:${tr.id ?? ''}`;
   }
 
+  /**
+   * Exact port of Adventure `_t()`: casino coin roll unlock
+   * (chapter region in a CASINO + required badge).
+   */
+  function casinoOk(N, S) {
+    try {
+      const casinos = N?.CONFIG?.CASINOS;
+      if (!Array.isArray(casinos) || !casinos.length) return false;
+      const adv = S?.adv || N?.Game?.S?.adv || {};
+      const chapter = adv.chapter ?? 0;
+      const reg = N?.STORY?.regionOf?.(chapter)?.key;
+      const badges = adv.badges || [];
+      return casinos.some(
+        (c) =>
+          Array.isArray(c.regions) &&
+          c.regions.includes(reg) &&
+          badges.includes(c.after),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function liveWeather(N, fight, whenMs) {
     if (fight?.weather != null) return fight.weather;
     if (fight?.kind === 'mega' && fight?.when) return fight.when;
@@ -324,6 +347,7 @@
       candy_dex_max: null,
       wb_boost: null,
       shiny_bonuses: shinyBonuses,
+      casino_ok: casinoOk(N, S),
       trainer_key: trainerKeyOf(S),
     };
 

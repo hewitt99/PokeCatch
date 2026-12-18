@@ -13,7 +13,8 @@
     "wasm:test": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --manifest-path engine-wasm/Cargo.toml",
     "wasm:parity": "node scripts/wasm/parity.mjs --phase2",
     "ext:wasm": "node scripts/wasm/sync-ext.mjs",
-    "ext:verify": "node scripts/wasm/verify-ext.mjs"
+    "ext:verify": "node scripts/wasm/verify-ext.mjs",
+    "resources:fetch": "node scripts/resources/fetch.mjs"
   },
   "type": "module",
   "dependencies": {

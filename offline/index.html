@@ -23,7 +23,10 @@
       <span id="coresBadge" class="badge" hidden></span>
       <button id="retry" hidden>重新加载</button>
     </div>
-    <div class="box-bar" title="导入 ## BOX 八列表；盒内配对 / 多通道 / 目标需要盒子">
+    <div class="box-bar" title="导入完整存档 JSON + ## BOX；可打过扫描须双导入">
+      <span id="saveCount" class="box-count meta">未导存档</span>
+      <button type="button" id="importSave" disabled>导入存档</button>
+      <button type="button" id="clearSave" class="text" hidden>清存档</button>
       <span id="boxCount" class="box-count meta">未导入</span>
       <button type="button" id="importBox" disabled>导入 BOX</button>
       <button type="button" id="clearBox" class="text" hidden>清除</button>
@@ -69,8 +72,31 @@
               提升目标
               <small>升阶 / Mega / 缺口</small>
             </button>
+            <button type="button" data-mode="beatable" aria-pressed="false">
+              可打过扫
+              <small>下一档精英 · ≥25%</small>
+            </button>
           </div>
           <p id="modeHint" class="hint"></p>
+
+          <div id="beatablePanel" class="under-panel beatable-panel" hidden>
+            <div id="beatableReady" class="ready-strip" aria-live="polite"></div>
+            <div id="beatableStats" class="stat-strip" hidden></div>
+            <div class="beatable-toolbar between">
+              <div id="beatableFilters" class="seg-mini" role="group" aria-label="清单筛选" hidden>
+                <button type="button" data-bf="ready" aria-pressed="true">可扫</button>
+                <button type="button" data-bf="gap" aria-pressed="false">缺员</button>
+                <button type="button" data-bf="empty" aria-pressed="false">无队</button>
+                <button type="button" data-bf="all" aria-pressed="false">全部</button>
+              </div>
+              <label class="switch-row">
+                <input type="checkbox" id="beatableRef">
+                <span>未达标附培养参考</span>
+              </label>
+            </div>
+            <div id="beatableCatalog" class="m-list" hidden></div>
+            <p id="beatableHint" class="hint">离线假设下一档开放 · 专属队对齐 BOX · 各 60 局 · ≥25%</p>
+          </div>
 
           <div id="underPanel" class="under-panel" hidden>
             <label id="themeLabel">地下主题（多选，至多 4）</label>
@@ -181,6 +207,24 @@
       <div class="dialog-actions">
         <button type="button" id="boxCancel" value="cancel">取消</button>
         <button type="button" id="boxConfirm" class="coral" disabled>确认导入成功行</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="saveDialog">
+    <form method="dialog" id="saveForm" class="dialog-body">
+      <h3>导入完整存档 JSON</h3>
+      <p class="hint">游戏导出的完整存档（含 <code>elite</code> / <code>eliteLeague</code> / <code>eventTeams</code> / <code>mons</code>）。确认后会从 <code>mons[]</code> 自动生成盒子（保留 uid，专属队可直接对齐）；仍可再导入正式 BOX 覆盖。</p>
+      <div class="dialog-row">
+        <input id="saveFile" type="file" accept=".json,application/json,text/plain">
+        <button type="button" id="savePick">选择文件</button>
+      </div>
+      <textarea id="savePaste" rows="8" placeholder="粘贴存档 JSON…" spellcheck="false"></textarea>
+      <div id="savePreview" class="box-preview" hidden></div>
+      <p id="saveImportStatus" class="hint"></p>
+      <div class="dialog-actions">
+        <button type="button" id="saveCancel" value="cancel">取消</button>
+        <button type="button" id="saveConfirm" class="coral" disabled>确认导入存档</button>
       </div>
     </form>
   </dialog>

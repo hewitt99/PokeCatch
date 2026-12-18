@@ -6,12 +6,12 @@ use crate::modes::{
     run_candy_floor_trial, run_candy_trial, summarize_candy_depth, wb_evaluate, wb_plan,
 };
 use crate::underground::{
-    run_under_floor_trial, run_under_trial, summarize_under_depth,
+    dump_under_plan, run_under_floor_trial, run_under_trial, summarize_under_depth,
 };
 use crate::search::{
     build_recommend_pool_ex, build_seed_teams, eval_team_summary, rank_cap_for, search_box,
-    search_recommend, search_recommend_ex, search_target, search_under_multi, EvalStats,
-    ExcludeKey, PoolEntry, SearchTier,
+    search_candy_recommend, search_recommend_ex, search_target, search_under_multi,
+    search_under_recommend, EvalStats, ExcludeKey, PoolEntry, SearchTier,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -142,6 +142,12 @@ enum ApiRequest {
         team: Vec<MonInput>,
         seeds: Vec<i32>,
     },
+    /// Dump floor plan (foes/camps/ranks) for seed — no combat. For oracle parity.
+    #[serde(rename = "underground_plan")]
+    UndergroundPlan {
+        fight: FightSpec,
+        seed: i32,
+    },
     #[serde(rename = "underground_floor_trials")]
     UndergroundFloorTrials {
         fight: FightSpec,
@@ -160,6 +166,28 @@ enum ApiRequest {
         tier: SearchTier,
         #[serde(default)]
         force_max_level: bool,
+    },
+    /// Full-dex underground recommend (probe+swap + depth MC). Not heuristic top-N.
+    #[serde(rename = "search_under_recommend")]
+    SearchUnderRecommend {
+        fight: FightSpec,
+        #[serde(default)]
+        tier: SearchTier,
+        #[serde(default)]
+        exclude: Vec<ExcludeKey>,
+        #[serde(default)]
+        exclude_ids: Vec<i32>,
+    },
+    /// Full-dex candy recommend (probe+swap + depth MC).
+    #[serde(rename = "search_candy_recommend")]
+    SearchCandyRecommend {
+        fight: FightSpec,
+        #[serde(default)]
+        tier: SearchTier,
+        #[serde(default)]
+        exclude: Vec<ExcludeKey>,
+        #[serde(default)]
+        exclude_ids: Vec<i32>,
     },
     #[serde(rename = "catalog")]
     Catalog,
@@ -469,6 +497,10 @@ pub fn handle_json_request(gd: &GameData, req_json: &str) -> Result<String, Stri
             let summary = summarize_under_depth(trials, start, gd);
             serde_json::to_string(&summary).map_err(|e| e.to_string())
         }
+        ApiRequest::UndergroundPlan { fight, seed } => {
+            let dump = dump_under_plan(&fight, seed, gd);
+            serde_json::to_string(&dump).map_err(|e| e.to_string())
+        }
         ApiRequest::SearchUnderMulti {
             fight,
             themes,
@@ -477,6 +509,26 @@ pub fn handle_json_request(gd: &GameData, req_json: &str) -> Result<String, Stri
             force_max_level,
         } => {
             let res = search_under_multi(&fight, &themes, &box_mons, tier, force_max_level, gd);
+            serde_json::to_string(&res).map_err(|e| e.to_string())
+        }
+        ApiRequest::SearchUnderRecommend {
+            fight,
+            tier,
+            exclude,
+            exclude_ids,
+        } => {
+            let res = search_under_recommend(&fight, tier, &exclude, &exclude_ids, gd)
+                .ok_or_else(|| "无可用地下通道推荐阵容".to_string())?;
+            serde_json::to_string(&res).map_err(|e| e.to_string())
+        }
+        ApiRequest::SearchCandyRecommend {
+            fight,
+            tier,
+            exclude,
+            exclude_ids,
+        } => {
+            let res = search_candy_recommend(&fight, tier, &exclude, &exclude_ids, gd)
+                .ok_or_else(|| "无可用糖果工厂推荐阵容".to_string())?;
             serde_json::to_string(&res).map_err(|e| e.to_string())
         }
         ApiRequest::UndergroundFloorTrials {
@@ -694,7 +746,7 @@ mod tests {
     fn recommend_smoke_fast_tier() {
         let gd = load_gd();
         let fight = base_fight("zone:150", "zone", 150, 150, "kanto");
-        let rec = search_recommend(&fight, SearchTier::Parity, &[], Some(0), &gd)
+        let rec = search_recommend_ex(&fight, SearchTier::Parity, &[], &[], Some(0), &gd)
             .expect("recommend should return a team");
         assert_eq!(rec.team.len(), 6);
         assert_eq!(rec.stats.n, 60);

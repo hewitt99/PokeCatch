@@ -2,7 +2,7 @@
 
 Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**本地计算——战斗胜率 / 练级，以及闪光、超级石与全收集。
 
-不自动代打、不预读抽奖、不改存档。产品说明见 [docs/PRD.md](docs/PRD.md)。
+不自动代打、不预读抽奖、不改存档。产品说明见 [docs/PRD.md](docs/PRD.md)。社区评分站 / 攻略站目录与拉取见 [docs/resources.md](docs/resources.md)（`npm run resources:fetch`）。
 
 ## 离线阵容模拟（Rust WASM 加速 · 不需要安装扩展）
 

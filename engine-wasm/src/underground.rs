@@ -93,24 +93,26 @@ fn theme_of<'a>(fight: &FightSpec, data: &'a GameData) -> &'a UnderTheme {
         .expect("UNDERGROUND.THEMES non-empty")
 }
 
-/// Final-stage non-legend pool matching theme types within `[lo, hi]` (game `O`).
+/// Theme type pool within `[lo, hi]` — exact port of client `Underground` `O(lo,hi,theme)`.
+/// Filters: !legendary !mythical !baby !unique, theme type overlap, no in-range evolution target in DEX.
 fn type_pool(lo: i32, hi: i32, theme: &UnderTheme, data: &GameData) -> Vec<i32> {
     let mut out = Vec::new();
     for p in &data.pokemon {
         if p.id < lo || p.id > hi {
             continue;
         }
-        if p.legendary || p.mythical || p.baby || p.is_mega {
+        // Client `O`: !legendary !mythical !baby !unique. Mega ids sit outside normal dex caps.
+        // `unique` is rare costume forms (not in game_data yet); legendary/mythical/baby cover the rest.
+        if p.legendary || p.mythical || p.baby {
             continue;
         }
         if !theme.types.iter().any(|&t| p.has_type(t)) {
             continue;
         }
-        let evolves_in_range = data
-            .evolutions
-            .get(&p.id)
-            .map(|evs| evs.iter().any(|e| e.to <= hi))
-            .unwrap_or(false);
+        let evolves_in_range = data.evolutions.get(&p.id).map_or(false, |evs| {
+            evs.iter()
+                .any(|e| e.to <= hi && data.poke(e.to).is_some())
+        });
         if evolves_in_range {
             continue;
         }
@@ -274,6 +276,12 @@ fn heal_team(team: &mut [Mon], ctx: &StatContext, data: &GameData) {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnderHpSample {
+    pub floor: i32,
+    pub hps: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UnderTrialResult {
     pub seed: i32,
     pub floor: i32,
@@ -283,6 +291,88 @@ pub struct UnderTrialResult {
     pub lost: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Per-cleared-floor ally HP ratios (same indexing idea as game `simulate` `hp`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hp_trace: Vec<UnderHpSample>,
+}
+
+/// Compact plan row for oracle ↔ WASM parity (`foes` / camps / ranks).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnderPlanFoe {
+    pub floor: i32,
+    pub id: i32,
+    pub rank: u8,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnderPlanDump {
+    pub theme: String,
+    pub start: i32,
+    pub dex_max: i32,
+    pub wild_len: usize,
+    pub guard_len: usize,
+    pub wild_head: Vec<i32>,
+    pub foes: Vec<(i32, i32)>,
+    pub camps: Vec<i32>,
+    pub ranks: Vec<(i32, u8)>,
+    pub gfoes: Vec<(i32, i32)>,
+    pub granks: Vec<(i32, u8)>,
+}
+
+/// Build the same floor plan `Underground.simulate` uses (`da` + `Z`), without combat.
+pub fn dump_under_plan(fight: &FightSpec, seed: i32, data: &GameData) -> UnderPlanDump {
+    let theme = theme_of(fight, data);
+    let start = fight.under_start.unwrap_or(1).max(1);
+    let dex_max = fight.under_dex_max.unwrap_or(493).max(151);
+    let trainer_key = fight.trainer_key.as_deref().unwrap_or(":");
+    let run_id = format!("pcwr|under|{}", seed);
+    let mut plan_rng = AwayDice::new(trainer_key, &format!("under|{}|plan", run_id), data.fo);
+    let (wild, guard) = under_pools(theme, dex_max, data);
+    let nodes = build_plan(theme, start, dex_max, data, &mut plan_rng);
+
+    let mut foes = Vec::new();
+    let mut camps = Vec::new();
+    let mut ranks = Vec::new();
+    let mut gfoes = Vec::new();
+    let mut granks = Vec::new();
+    let mut seen_floor_foe = std::collections::HashSet::new();
+    for n in &nodes {
+        match n {
+            UnderNode::Heal { floor } => camps.push(*floor),
+            UnderNode::Wild {
+                id, floor, rank, ..
+            } => {
+                if seen_floor_foe.insert(*floor) {
+                    foes.push((*floor, *id));
+                    if *rank > 0 {
+                        ranks.push((*floor, *rank));
+                    }
+                }
+            }
+            UnderNode::Guard {
+                id, floor, rank, ..
+            } => {
+                gfoes.push((*floor, *id));
+                if *rank > 0 {
+                    granks.push((*floor, *rank));
+                }
+            }
+        }
+    }
+    UnderPlanDump {
+        theme: theme.key.clone(),
+        start,
+        dex_max,
+        wild_len: wild.len(),
+        guard_len: guard.len(),
+        wild_head: wild.iter().take(15).copied().collect(),
+        foes,
+        camps,
+        ranks,
+        gfoes,
+        granks,
+    }
 }
 
 /// Full expedition until wipe or floor cap — port of `Underground.simulate` combat loop.
@@ -302,6 +392,7 @@ pub fn run_under_trial(
             steps: 0,
             lost: None,
             error: Some("队伍为空".to_string()),
+            hp_trace: Vec::new(),
         };
     }
 
@@ -330,6 +421,7 @@ pub fn run_under_trial(
     };
 
     let force_max = fight.under_force_max_level.unwrap_or(true);
+    // Preserve input order for hp_trace (game indexes by uid; we keep original slots).
     let mut team: Vec<Mon> = team_inputs
         .iter()
         .take(team_n)
@@ -343,6 +435,7 @@ pub fn run_under_trial(
             mon
         })
         .collect();
+    let uid_order: Vec<String> = team.iter().map(|m| m.uid.clone()).collect();
 
     // Game `simulate` keeps `S.road` as a same-length uid array and Fisher–Yates
     // shuffles BOTH `team` and `road` before every non-battle step.
@@ -352,6 +445,31 @@ pub fn run_under_trial(
     let mut max_reached = start.saturating_sub(1);
     let mut total_steps = 0i32;
     let step_limit = 200_000i32;
+    let mut hp_trace: Vec<UnderHpSample> = Vec::new();
+
+    let hps_by_uid = |team: &[Mon]| -> Vec<f64> {
+        let by_uid: std::collections::HashMap<&str, f64> = team
+            .iter()
+            .map(|m| {
+                let mh = max_hp(m, &ctx, data).max(1) as f64;
+                let ratio = ((cur_hp(m, &ctx, data) as f64 / mh) * 100.0).round() / 100.0;
+                (m.uid.as_str(), ratio)
+            })
+            .collect();
+        uid_order
+            .iter()
+            .map(|u| by_uid.get(u.as_str()).copied().unwrap_or(0.0))
+            .collect()
+    };
+
+    let push_hp = |team: &[Mon], floor: i32, trace: &mut Vec<UnderHpSample>| {
+        let hps = hps_by_uid(team);
+        if trace.last().map(|s| s.floor) != Some(floor) {
+            trace.push(UnderHpSample { floor, hps });
+        } else if let Some(last) = trace.last_mut() {
+            last.hps = hps;
+        }
+    };
 
     for (idx, node) in nodes.iter().enumerate() {
         if total_steps >= step_limit {
@@ -362,6 +480,7 @@ pub fn run_under_trial(
                 steps: total_steps,
                 lost: None,
                 error: Some("步数超限".to_string()),
+                hp_trace,
             };
         }
 
@@ -397,11 +516,13 @@ pub fn run_under_trial(
                         steps: total_steps,
                         lost: None,
                         error: Some("地下通道属性池为空".to_string()),
+                        hp_trace,
                     };
                 }
                 let is_guard = matches!(node, UnderNode::Guard { .. });
                 let foe = vec![(*id, *level, *rank)];
                 let budget = (step_limit - total_steps).max(1);
+                let casino_ok = fight.casino_ok.unwrap_or(false);
                 let out = run_tower_trainer_node(
                     foe,
                     0,
@@ -412,6 +533,7 @@ pub fn run_under_trial(
                     data,
                     &mut fight_rng,
                     budget,
+                    casino_ok,
                 );
                 total_steps += out.steps;
                 if out.err {
@@ -422,6 +544,7 @@ pub fn run_under_trial(
                         steps: total_steps,
                         lost: None,
                         error: Some("步数超限".to_string()),
+                        hp_trace,
                     };
                 }
                 if !out.won {
@@ -436,6 +559,7 @@ pub fn run_under_trial(
                             "wild".into()
                         }),
                         error: None,
+                        hp_trace,
                     };
                 }
                 let _ = floor;
@@ -447,6 +571,7 @@ pub fn run_under_trial(
                         steps: total_steps,
                         lost: Some("wild".into()),
                         error: None,
+                        hp_trace,
                     };
                 }
                 true
@@ -465,6 +590,7 @@ pub fn run_under_trial(
         let da = next_floor - 1;
         if da > max_reached {
             max_reached = da;
+            push_hp(&team, max_reached, &mut hp_trace);
         }
         if max_reached >= max_floor {
             max_reached = max_reached.min(max_floor);
@@ -479,6 +605,7 @@ pub fn run_under_trial(
         steps: total_steps,
         lost: None,
         error: None,
+        hp_trace,
     }
 }
 
