@@ -3,9 +3,12 @@
   const PCWR = (globalThis.PCWR = globalThis.PCWR || {});
 
   const PANEL_GEO_KEY = 'pcwr-panel-geo';
-  /** Fixed panel size (no user resize); width = former min. */
-  const PANEL_WIDTH = 480;
-  const PANEL_HEIGHT = 800;
+  /**
+   * Fixed panel size (no user resize). Sized/placed like the wide reference
+   * helper (~86vw × ~85vh, top-centered), not the old bottom-right 480×800.
+   */
+  const PANEL_WIDTH = 1100;
+  const PANEL_HEIGHT = 720;
   const FAB_GEO_KEY = 'pcwr-fab-geo';
   const UI_PREF_KEY = 'pcwr-ui-pref';
   const PREDICT_TABS = new Set(['shiny', 'stones', 'dex']);
@@ -14,10 +17,79 @@
     'league',
     'event',
     'train',
+    'beatable',
     'shiny',
     'stones',
     'dex',
   ]);
+  /** Tabs shown in the panel; others stay in DOM but `hidden`. */
+  const VISIBLE_TABS = new Set(['beatable', 'shiny', 'dex']);
+  const BEATABLE_FILTERS = [
+    { id: 'ready', label: '可扫' },
+    { id: 'gap', label: '缺员' },
+    { id: 'empty', label: '无队' },
+    { id: 'all', label: '全部' },
+  ];
+  const BEATABLE_FILTER_IDS = new Set(BEATABLE_FILTERS.map((f) => f.id));
+
+  /** Inline pixel pokéball (matches extension brand); no img/CSP dependency. */
+  function fabIconHtml() {
+    return (
+      '<i class="pcwr-fab-glow" aria-hidden="true"></i>' +
+      '<svg class="pcwr-fab-ic" viewBox="0 0 16 16" width="24" height="24" aria-hidden="true" shape-rendering="crispEdges">' +
+      '<path fill="#1b1b22" d="M5 2h6v1h1v1h1v1h1v6h-1v1h-1v1h-1v1H5v-1H4v-1H3v-1H2V5h1V4h1V3h1z"/>' +
+      '<path fill="#f6c445" d="M5 3h6v1h1v1h1v2H3V5h1V4h1z"/>' +
+      '<path fill="#f4f5f8" d="M3 9h10v2h-1v1h-1v1H5v-1H4v-1H3z"/>' +
+      '<path fill="#1b1b22" d="M3 7h10v2H3z"/>' +
+      '<path fill="#f6c445" d="M7 7h2v2H7z"/>' +
+      '<path fill="#1b1b22" d="M7 8h2v1H7z" fill-opacity=".35"/>' +
+      '</svg>'
+    );
+  }
+
+  const SHINY_NEON_THRESHOLD = 500;
+
+  /** @returns {'berry'|'natural'|null} berry wins when both are under threshold. */
+  function shinyNeonMode() {
+    try {
+      if (!PCWR.bridge?.ready?.()) return null;
+      const res = PCWR.predictShiny?.predictShiny?.();
+      if (!res || res.status !== 'ready') return null;
+      const berry = res.nextBerryOnly?.remaining;
+      const nat = res.nextNatural?.remaining;
+      if (berry != null && berry < SHINY_NEON_THRESHOLD) return 'berry';
+      if (nat != null && nat < SHINY_NEON_THRESHOLD) return 'natural';
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function ensureFabGlow(fab) {
+    if (!fab || fab.querySelector('.pcwr-fab-glow')) return;
+    const g = document.createElement('i');
+    g.className = 'pcwr-fab-glow';
+    g.setAttribute('aria-hidden', 'true');
+    fab.prepend(g);
+  }
+
+  /** Neon breathe on topbar fab when next shiny is within 500 battles. */
+  function syncFabShinyNeon(fab = document.getElementById('pcwr-fab')) {
+    if (!fab) return;
+    ensureFabGlow(fab);
+    const mode = shinyNeonMode();
+    fab.classList.toggle('pcwr-neon-berry', mode === 'berry');
+    fab.classList.toggle('pcwr-neon-natural', mode === 'natural');
+    const ver = PCWR.VERSION || '';
+    let title = `PokeCatch 助手 ${ver}`.trim();
+    if (mode === 'berry') {
+      title += ' · 星桃专属闪光临近（需吃星桃）';
+    } else if (mode === 'natural') {
+      title += ' · 自然闪光临近';
+    }
+    fab.title = title;
+    fab.setAttribute('aria-label', title);
+  }
   const EVENT_FILTERS = [
     { id: 'all', label: '全部' },
     { id: 'open', label: '开放中' },
@@ -33,10 +105,13 @@
 
   const state = {
     open: false,
-    tab: 'zone', // zone | league | event | train | shiny | stones | dex
+    tab: 'beatable', // zone | league | event | train | beatable | shiny | stones | dex
     /** Snapshot of Game.S.team for 练级 tab */
     trainParty: null,
     trainResult: null,
+    /** Live-save «可打过» catalog filter + last scan payload */
+    beatableFilter: 'ready',
+    beatableResult: null,
     /** { fp, at } for persisted 练级 plan */
     trainCacheMeta: null,
     results: {},
@@ -525,18 +600,32 @@
 
   function applyPanelGeo(panel) {
     const geo = loadPanelGeo();
-    const maxW = Math.max(360, window.innerWidth - 24);
-    const maxH = Math.max(420, window.innerHeight - 24);
+    const maxW = Math.max(360, window.innerWidth - 48);
+    const maxH = Math.max(420, window.innerHeight - 72);
     const w = Math.min(maxW, PANEL_WIDTH);
     const h = Math.min(maxH, PANEL_HEIGHT);
     panel.style.width = `${w}px`;
     panel.style.height = `${h}px`;
-    if (geo && Number.isFinite(geo.left) && Number.isFinite(geo.top)) {
-      panel.style.left = `${Math.max(8, Math.min(geo.left, window.innerWidth - w - 8))}px`;
-      panel.style.top = `${Math.max(8, Math.min(geo.top, window.innerHeight - h - 8))}px`;
-      panel.style.right = 'auto';
-      panel.style.bottom = 'auto';
+    // Prefer saved drag position; else top-center like the reference helper.
+    // Drop stale geo from the old 480×800 bottom-right panel.
+    let left;
+    let top;
+    const geoOk =
+      geo &&
+      Number.isFinite(geo.left) &&
+      Number.isFinite(geo.top) &&
+      (geo.width == null || Math.abs(+geo.width - PANEL_WIDTH) <= 80);
+    if (geoOk) {
+      left = geo.left;
+      top = geo.top;
+    } else {
+      left = Math.round((window.innerWidth - w) / 2);
+      top = 48;
     }
+    panel.style.left = `${Math.max(8, Math.min(left, window.innerWidth - w - 8))}px`;
+    panel.style.top = `${Math.max(8, Math.min(top, window.innerHeight - h - 8))}px`;
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
   }
 
   function loadFabGeo() {
@@ -544,6 +633,7 @@
   }
 
   function saveFabGeo(fab) {
+    if (fab?.classList?.contains('pcwr-docked')) return;
     const r = fab.getBoundingClientRect();
     saveJson(FAB_GEO_KEY, { left: r.left, top: r.top });
   }
@@ -558,6 +648,7 @@
   }
 
   function applyFabGeo(fab) {
+    if (fab?.classList?.contains('pcwr-docked')) return;
     const geo = loadFabGeo();
     if (!geo || !Number.isFinite(geo.left) || !Number.isFinite(geo.top)) return;
     const pos = clampFabPos(geo.left, geo.top, fab.offsetWidth || 40);
@@ -567,11 +658,100 @@
     fab.style.bottom = 'auto';
   }
 
+  function normalizeVisibleTab() {
+    if (!VISIBLE_TABS.has(state.tab)) state.tab = 'beatable';
+  }
+
+  /** Place launcher beside game `#support-btn` (or where it would sit). */
+  function dockFab(fab) {
+    if (!fab) return false;
+    const acts = document.querySelector('#topbar .tb-acts');
+    if (!acts) return false;
+    const support = document.getElementById('support-btn');
+    const online = document.getElementById('tb-online');
+    const save = document.getElementById('save-btn');
+
+    fab.classList.add('tb-don', 'pcwr-docked');
+    fab.classList.remove('dragging');
+    fab.style.cssText = '';
+    fab.title = `PokeCatch 助手 ${PCWR.VERSION || ''}`.trim();
+    fab.setAttribute('aria-label', fab.title);
+    if (!fab.querySelector('svg.pcwr-fab-ic')) {
+      fab.innerHTML = fabIconHtml();
+    } else {
+      ensureFabGlow(fab);
+    }
+
+    let anchor = null;
+    if (support && support.parentElement === acts) anchor = support;
+    else if (online && online.parentElement === acts) anchor = online;
+    if (anchor) {
+      if (fab.previousElementSibling !== anchor) anchor.after(fab);
+    } else if (save && save.parentElement === acts) {
+      if (fab.nextElementSibling !== save) acts.insertBefore(fab, save);
+    } else if (fab.parentElement !== acts) {
+      acts.appendChild(fab);
+    }
+    return true;
+  }
+
+  function ensureFabDocked(fab) {
+    if (dockFab(fab)) return;
+    applyFabGeo(fab);
+  }
+
+  function watchFabDock(fab) {
+    if (fab._pcwrDockWatch) return;
+    fab._pcwrDockWatch = true;
+    let scheduled = 0;
+    const tryDock = () => ensureFabDocked(fab);
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = window.requestAnimationFrame(() => {
+        scheduled = 0;
+        tryDock();
+      });
+    };
+    const obs = new MutationObserver(schedule);
+    const bindTopbar = () => {
+      const topbar = document.getElementById('topbar');
+      if (!topbar || fab._pcwrTopbarObs) return !!topbar;
+      fab._pcwrTopbarObs = true;
+      obs.observe(topbar, { childList: true, subtree: true });
+      return true;
+    };
+    if (!bindTopbar()) {
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    window.addEventListener('resize', schedule);
+    // Topbar / #support-btn appear after cloud refresh.
+    let n = 0;
+    const tick = window.setInterval(() => {
+      tryDock();
+      if (bindTopbar()) {
+        // Narrow observer once topbar exists.
+        if (!fab._pcwrTopbarObsNarrowed) {
+          fab._pcwrTopbarObsNarrowed = true;
+          obs.disconnect();
+          obs.observe(document.getElementById('topbar'), {
+            childList: true,
+            subtree: true,
+          });
+        }
+      }
+      if (++n > 60) window.clearInterval(tick);
+    }, 500);
+  }
+
   function loadUiPref() {
     const pref = loadJson(UI_PREF_KEY);
     if (pref?.tab && TABS.has(pref.tab)) state.tab = pref.tab;
+    normalizeVisibleTab();
     if (pref?.eventFilter && EVENT_FILTER_IDS.has(pref.eventFilter)) {
       state.eventFilter = pref.eventFilter;
+    }
+    if (pref?.beatableFilter && BEATABLE_FILTER_IDS.has(pref.beatableFilter)) {
+      state.beatableFilter = pref.beatableFilter;
     }
   }
 
@@ -579,6 +759,7 @@
     saveJson(UI_PREF_KEY, {
       tab: state.tab,
       eventFilter: state.eventFilter || 'all',
+      beatableFilter: state.beatableFilter || 'ready',
     });
   }
 
@@ -746,7 +927,6 @@
           })
         : `<button type="button" data-tab="${id}">${label}</button>`;
     root.innerHTML = `
-      <pcwr-fab id="pcwr-fab" title="PokeCatch 助手 ${ver}（可拖动）">助手</pcwr-fab>
       <pcwr-panel id="pcwr-panel" aria-label="PokeCatch 助手 ${ver}">
         <div class="pcwr-head">
           <b>PokeCatch 助手 <span class="pcwr-ver">v${ver}</span></b>
@@ -760,13 +940,14 @@
           </div>
         </div>
         <pcwr-tabs-wrap>
-          <pcwr-tab-bar aria-label="战斗与养成">
+          <pcwr-tab-bar aria-label="战斗与养成" hidden>
             ${tab('zone', '传说')}
             ${tab('league', '联盟')}
             ${tab('event', '活动')}
             ${tab('train', '练级')}
           </pcwr-tab-bar>
-          <pcwr-tab-bar predict aria-label="资源预测">
+          <pcwr-tab-bar primary aria-label="主功能">
+            ${tab('beatable', '可打过')}
             ${tab('shiny', '闪光')}
             ${tab('stones', '超级石')}
             ${tab('dex', '收集')}
@@ -775,61 +956,27 @@
         <div class="pcwr-body" id="pcwr-body"></div>
       </pcwr-panel>
     `;
+    // Keep hidden tabs in DOM; mark non-visible chips so they stay out of the way.
+    root.querySelectorAll('[data-tab]').forEach((el) => {
+      if (!VISIBLE_TABS.has(el.dataset.tab)) el.hidden = true;
+    });
     document.documentElement.appendChild(root);
 
-    const fab = root.querySelector('#pcwr-fab');
-    applyFabGeo(fab);
-    let fabDrag = null;
-    fab.addEventListener('pointerdown', (e) => {
-      if (e.button != null && e.button !== 0) return;
-      const r = fab.getBoundingClientRect();
-      fabDrag = {
-        x: e.clientX - r.left,
-        y: e.clientY - r.top,
-        startX: e.clientX,
-        startY: e.clientY,
-        moved: false,
-      };
-      fab.setPointerCapture(e.pointerId);
-    });
-    fab.addEventListener('pointermove', (e) => {
-      if (!fabDrag) return;
-      const dx = e.clientX - fabDrag.startX;
-      const dy = e.clientY - fabDrag.startY;
-      if (!fabDrag.moved && Math.hypot(dx, dy) > 6) {
-        fabDrag.moved = true;
-        fab.classList.add('dragging');
-      }
-      if (!fabDrag.moved) return;
-      const pos = clampFabPos(
-        e.clientX - fabDrag.x,
-        e.clientY - fabDrag.y,
-        fab.offsetWidth || 40,
-      );
-      fab.style.left = `${pos.left}px`;
-      fab.style.top = `${pos.top}px`;
-      fab.style.right = 'auto';
-      fab.style.bottom = 'auto';
-    });
-    const endFabDrag = () => {
-      if (!fabDrag) return;
-      const moved = fabDrag.moved;
-      fab.classList.remove('dragging');
-      fabDrag = null;
-      if (moved) {
-        saveFabGeo(fab);
-        return;
-      }
+    // Native topbar button (class tb-don) beside 【支持】; brand pokéball icon only.
+    const fab = document.createElement('button');
+    fab.type = 'button';
+    fab.id = 'pcwr-fab';
+    fab.className = 'tb-don';
+    fab.innerHTML = fabIconHtml();
+    fab.title = `PokeCatch 助手 ${ver}`.trim();
+    fab.setAttribute('aria-label', fab.title);
+    document.documentElement.appendChild(fab);
+    ensureFabDocked(fab);
+    watchFabDock(fab);
+    fab.addEventListener('click', () => {
       state.open = !state.open;
       hideMonPreview();
       render();
-    };
-    fab.addEventListener('pointerup', endFabDrag);
-    fab.addEventListener('pointercancel', () => {
-      if (!fabDrag) return;
-      if (fabDrag.moved) saveFabGeo(fab);
-      fab.classList.remove('dragging');
-      fabDrag = null;
     });
 
     const panel = root.querySelector('#pcwr-panel');
@@ -889,6 +1036,28 @@
       drag = null;
       savePanelGeo(panel);
     });
+
+    // Click outside panel / fab → close (capture so game UI still receives the click).
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!state.open) return;
+        const el = e.target;
+        if (
+          el?.closest?.('#pcwr-panel') ||
+          el?.closest?.('#pcwr-fab') ||
+          el?.closest?.('#pcwr-mon-preview') ||
+          el?.closest?.('#pcwr-root')
+        ) {
+          return;
+        }
+        state.open = false;
+        state.help = false;
+        hideMonPreview();
+        render();
+      },
+      true,
+    );
   }
 
   function flashCopied(monEl, name) {
@@ -990,17 +1159,28 @@
       return;
     }
     const t = e.target.closest(
-      '[data-act],[data-tab],[data-event-filter],[data-calc],[data-best],[data-target],[data-recommend],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
+      '[data-act],[data-tab],[data-event-filter],[data-beatable-filter],[data-calc],[data-best],[data-target],[data-recommend],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
     );
     if (!t) return;
     if (t.dataset.tab) {
-      state.tab =
+      const next =
         t.dataset.tab === 'fossils' || t.dataset.tab === 'capture'
           ? 'shiny'
           : t.dataset.tab;
+      if (!VISIBLE_TABS.has(next)) return;
+      state.tab = next;
       state.help = false;
       saveUiPref();
       render();
+      return;
+    }
+    if (t.dataset.beatableFilter) {
+      const id = t.dataset.beatableFilter;
+      if (BEATABLE_FILTER_IDS.has(id)) {
+        state.beatableFilter = id;
+        saveUiPref();
+        render();
+      }
       return;
     }
     if (t.dataset.eventFilter) {
@@ -1051,6 +1231,19 @@
     if (act === 'predict-refresh') {
       PCWR.cache?.clearPredict?.();
       render();
+      return;
+    }
+    if (act === 'beatable-refresh') {
+      state.beatableResult = null;
+      render();
+      return;
+    }
+    if (act === 'beatable-scan') {
+      runBeatableScan();
+      return;
+    }
+    if (act === 'beatable-stop') {
+      PCWR.beatable?.stop?.();
       return;
     }
     if (act === 'goto-event') {
@@ -2242,8 +2435,172 @@
     if (tab === 'zone') return '当前没有可模拟的传说或精英传说。';
     if (tab === 'league') return '没有可模拟的联盟：剧情未进入且没有开放的精英联盟。';
     if (tab === 'train') return '练级推荐需要已解锁的剧情章节。';
+    if (tab === 'beatable') return '当前没有下一档精英传说 / 精英联盟。';
     if (PREDICT_TABS.has(tab)) return '预测模块未加载。';
     return '活动未开放：没有超级团体战天气窗口、世界首领未开启、糖果工厂未就绪，或今日团体战未解锁。掉落看「超级石」，胜率/深度在本页出现。';
+  }
+
+  function beatableStatusLabel(status) {
+    if (status === 'ready') return '可扫';
+    if (status === 'partial') return '缺员';
+    if (status === 'empty') return '无队';
+    if (status === 'missing') return '缺员';
+    return status || '';
+  }
+
+  function beatableRowMatch(row, filter) {
+    const id = filter || 'ready';
+    if (id === 'all') return true;
+    if (id === 'ready') return row.scannable;
+    if (id === 'gap') return row.teamStatus === 'partial' || row.teamStatus === 'missing';
+    if (id === 'empty') return row.teamStatus === 'empty';
+    return true;
+  }
+
+  function beatableTabHtml() {
+    if (!PCWR.beatable?.listCatalog) {
+      return `<div class="pcwr-empty">可打过模块未加载。</div>`;
+    }
+    const prep = PCWR.beatable.listCatalog();
+    if (prep.status !== 'ready') {
+      return `<div class="pcwr-empty">${esc(prep.reason || '暂时算不出可打过目录')}</div>`;
+    }
+    const filter = state.beatableFilter || 'ready';
+    const pct = Math.round((PCWR.beatable.BEATABLE_PCT || 0.25) * 100);
+    const runs = PCWR.beatable.BEATABLE_RUNS || 60;
+    const scanning = !!PCWR.beatable.busy?.() || state.progress?.key === '__beatable__';
+    const res = state.beatableResult;
+    const chip = PCWR.components?.chipHtml;
+    const pills = BEATABLE_FILTERS.map((f) =>
+      chip
+        ? chip({
+            label: f.label,
+            on: filter === f.id,
+            dataset: { 'beatable-filter': f.id },
+          })
+        : `<button type="button" class="pcwr-chip${
+            filter === f.id ? ' on' : ''
+          }" data-beatable-filter="${f.id}">${f.label}</button>`,
+    ).join('');
+    const filtered = (prep.catalog || []).filter((r) => beatableRowMatch(r, filter));
+    const catalogRows = filtered
+      .map((r) => {
+        const st = beatableStatusLabel(r.teamStatus);
+        const shut = r.shut ? ' · 暂未开放' : '';
+        const gaps = (r.gaps || []).length
+          ? `<div class="pcwr-pred-meta">${esc(r.gaps.slice(0, 2).join('；'))}</div>`
+          : '';
+        return `<div class="pcwr-pred-card">
+          <b>${esc(r.title)}</b>
+          <div class="pcwr-pred-meta">${esc(r.subtitle || '')}${esc(shut)} · ${esc(st)}</div>
+          <div class="pcwr-pred-meta">${esc(r.teamSummary || '—')}</div>
+          ${gaps}
+        </div>`;
+      })
+      .join('');
+
+    let resultHtml = '';
+    if (res?.beatable || res?.below) {
+      const ok = (res.beatable || [])
+        .map(
+          (r) =>
+            `<div class="pcwr-pred-card"><b>${esc(r.title)}</b>
+              <div class="pcwr-pred-meta"><span class="pcwr-pct">${esc(String(r.pct))}%</span> · ${esc(r.wins)}/${esc(r.n)} · ${esc(r.teamSummary || '')}</div>
+            </div>`,
+        )
+        .join('');
+      const below = (res.below || [])
+        .map(
+          (r) =>
+            `<div class="pcwr-pred-card"><b>${esc(r.title)}</b>
+              <div class="pcwr-pred-meta">${esc(String(r.pct))}% · ${esc(r.wins)}/${esc(r.n)} · 未达 ${pct}%</div>
+            </div>`,
+        )
+        .join('');
+      resultHtml = `
+        <div class="pcwr-pred-h">可打过 <span class="pcwr-pct">${res.beatable?.length || 0}</span></div>
+        <div class="pcwr-pred-list">${ok || '<div class="pcwr-row pcwr-dim">无</div>'}</div>
+        <div class="pcwr-pred-h">未达标 <span class="pcwr-pct">${res.below?.length || 0}</span></div>
+        <div class="pcwr-pred-list">${below || '<div class="pcwr-row pcwr-dim">无</div>'}</div>`;
+    }
+
+    const prog =
+      scanning && state.progress?.key === '__beatable__'
+        ? `<div class="pcwr-banner">${esc(state.progress.label || '扫描中…')} ${
+            state.progress.total
+              ? `· ${state.progress.runs}/${state.progress.total}`
+              : ''
+          }</div>`
+        : '';
+
+    return `<div class="pcwr-predict">
+      ${prog}
+      <div class="pcwr-pred-h">存档可打过精英
+        <span class="pcwr-pred-meta">≥${pct}% · 各 ${runs} 局 · 真实等级 · 实时读存档</span>
+      </div>
+      <div class="pcwr-row"><span class="pcwr-label">可扫</span><span class="pcwr-pct">${prep.scannable.length}</span> / ${prep.catalog.length} 场下一档</div>
+      <pcwr-actions class="pcwr-actions">
+        ${
+          scanning
+            ? `<button type="button" data-act="beatable-stop">停止</button>`
+            : `<button type="button" class="primary" data-act="beatable-scan" ${
+                prep.scannable.length ? '' : 'disabled'
+              }>开始扫描</button>`
+        }
+        <button type="button" data-act="beatable-refresh" ${scanning ? 'disabled' : ''}>刷新目录</button>
+      </pcwr-actions>
+      ${resultHtml}
+      <div class="pcwr-pred-h">下一档目录</div>
+      <div class="pcwr-pills" role="group" aria-label="清单筛选">${pills}</div>
+      <div class="pcwr-pred-list">${catalogRows || '<div class="pcwr-row pcwr-dim">当前筛选下没有场次</div>'}</div>
+      <div class="pcwr-pred-meta">按当前游戏存档的下一档精英传说 / 精英联盟专属队试跑；缺员或无队不可扫。开放与否不影响试跑，仅作标注。</div>
+    </div>`;
+  }
+
+  async function runBeatableScan() {
+    if (!PCWR.beatable?.scanAll || PCWR.beatable.busy?.() || PCWR.wasmHost?.busy?.()) {
+      return;
+    }
+    state.progress = { key: '__beatable__', runs: 0, total: 0, label: '可打过扫描' };
+    state.beatableResult = null;
+    render();
+    const onProgress = (p) => {
+      state.progress = {
+        key: '__beatable__',
+        runs: p.runs || 0,
+        total: p.total || 0,
+        label: p.label || '可打过扫描',
+      };
+      updateProgressRow();
+      const body = document.getElementById('pcwr-body');
+      if (body && state.tab === 'beatable' && state.open) {
+        const banner = body.querySelector('.pcwr-banner');
+        if (banner) {
+          banner.textContent = `${p.label || '扫描中…'}${
+            p.total ? ` · ${p.runs}/${p.total}` : ''
+          }`;
+        }
+      }
+    };
+    try {
+      const res = await PCWR.beatable.scanAll({ onProgress });
+      state.beatableResult = res;
+      state.progress = null;
+      render();
+    } catch (err) {
+      state.progress = null;
+      if (String(err?.message) === 'stopped') {
+        render();
+        return;
+      }
+      state.beatableResult = {
+        failed: true,
+        error: err?.message || String(err),
+        beatable: [],
+        below: [],
+      };
+      render();
+    }
   }
 
   function trainPartyHtml() {
@@ -2499,8 +2856,16 @@
       state.tab === 'journal' ||
       state.tab === 'capture'
     ) {
-      state.tab = 'shiny';
+      state.tab = 'beatable';
     }
+    normalizeVisibleTab();
+    const fab = document.getElementById('pcwr-fab');
+    ensureFabDocked(fab);
+    if (fab) {
+      fab.classList.toggle('on', state.open);
+      fab.setAttribute('aria-pressed', state.open ? 'true' : 'false');
+    }
+    syncFabShinyNeon(fab);
     if (state.open) syncCacheValidity();
     else if (PCWR.bridge.ready()) syncTrainCacheValidity();
     const panel = document.getElementById('pcwr-panel');
@@ -2546,6 +2911,19 @@
       return;
     }
 
+    if (state.tab === 'beatable') {
+      let html = beatableTabHtml();
+      if (state.beatableResult?.failed) {
+        html =
+          `<div class="pcwr-banner bad">${esc(
+            state.beatableResult.error || '扫描失败',
+          )}</div>` + html;
+      }
+      body.innerHTML = html;
+      if (state.progress?.key) updateProgressRow();
+      return;
+    }
+
     const fights =
       state.tab === 'zone'
         ? PCWR.fights.listZones()
@@ -2587,5 +2965,5 @@
     if (state.progress?.key) updateProgressRow();
   }
 
-  PCWR.ui = { render, state };
+  PCWR.ui = { render, state, syncFabShinyNeon };
 })();

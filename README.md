@@ -11,8 +11,8 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 ### 1. 离线网页（两栏 WASM · 可选 BOX 导入）
 
 - **两栏结构**（左 `01 挑战设置` | 右 `02 历史结果`）：无需后台 Chromium，页面加载本机 `pokecatch_wasm_bg.wasm` + `game_data.json` 后按本机 CPU 核心数拉起 Web Worker 并发池。
-- **玩法 chip 点选**（非下拉）：全部 / 传说 / … / 地下通道；模式与档位沿用 segment 按钮。不上 CDN UI 框架，本地 CSS。
-- **模式**：**全图鉴推荐**、**盒内配对**、**提升目标**；地下另有 **多通道配队**（多选至多 4 主题 → 互斥 3 人队，优化传说晶洞期望合计）。**糖果工厂**须手选今日敌方属性（离线不读云端、不沿用目录快照）。导入格式与 CLI 相同：Markdown `## BOX` 八列表。
+- **玩法 chip 点选**（非下拉）：存档可打过精英 / 精英传说 / 精英联盟 / 剧情联盟 / 团战 / 世界首领 / 糖果 / 地下通道（已去掉「全部玩法」「普通传说」）。不上 CDN UI 框架，本地 CSS。
+- **模式随玩法收敛**（无意义的不露切换）：胜率类为全图鉴推荐 · 盒内配对 · 提升目标；糖果为深度双轨；地下另含 **多通道配队**；**存档可打过精英**是独立玩法（导入完整存档即可，从 `mons[]` 自动生成盒子，也可再导入正式 BOX 覆盖；扫下一档精英传说/联盟专属队 60 局，筛 ≥25%；未达标可勾选培养参考=目标·天花板）。地下/糖果的全图鉴推荐走探针换人 + 深度 MC。地下深度上限对齐 `CONFIG.UNDERGROUND.FLOORS`（1000）；深度试跑与真页 `Underground.simulate` 逐种子楼层对齐。**糖果工厂**须手选今日敌方属性。导入格式与 CLI 相同：Markdown `## BOX` 八列表。
 - **形态标识与变体禁用 / 平替**：结果卡区分 `异色` / `Mega` / `异色Mega`；推荐模式点「禁用」按 `(id, 异色)` 精确禁用后重推；点卡片或「换非异色」可把该槽换成普通种再试算阶数。支持**快速 / 深度**档；可停止；最多 20 条历史。推荐种子会微探睡眠核（如引梦貘人）并搭配抗性传说，避免卡在纯物理钢/冰玻璃队（异色拉帝亚斯一类局更明显）。
 
 ### 2. Node CLI（保留完整 BOX 导入、四种模式与活动快照）
@@ -39,6 +39,8 @@ npm run engine -- --fight zone:150 --mode search --level real --out /tmp/pokecat
 npm run engine -- --fight zone:150 --mode recommend --tier fast --exclude 49316,72081  # 禁该 id 的普通+异色，不连带基种
 npm run engine -- --fight zone:150 --mode recommend --tier deep
 npm run engine -- --fight underground:multi --themes flooded,volcanic,crystal,dark --mode multi --tier parity --box box.txt --json
+npm run engine -- --mode beatable --save save.json
+npm run engine -- --mode beatable --save save.json --box box.txt --ref --json
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
 npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --seeds 16 --json
 ```
@@ -55,13 +57,13 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 2. 打开「开发者模式」
 3. 「加载已解压的扩展程序」→ 选择本仓库的 `extension/` 目录
 4. 打开或硬刷新 https://pokecatch-online.app/
-5. 右下角点「助手」打开面板（按钮可拖动并记住位置；面板可拖标题栏移动；尺寸固定 480×800；长说明点 `?` 悬停查看）。面板偏游戏工具 HUD：胜率更醒目，开合/选中有轻动效（系统「减少动态效果」时关闭）。活动筛选 / 日属性 / 徽标 / FAB·面板壳·顶栏 Tab 为 light-DOM Web Component（`src/components.js`），样式仍走 `ui.css`
+5. 顶栏「支持」旁点「助手」打开面板（面板可拖标题栏移动；默认约 1100×720、顶栏下方居中，对齐常见辅助插件宽板；长说明点 `?` 悬停查看）。主 Tab 顺序：可打过 → 闪光 → 收集（默认打开可打过）；传说·联盟·活动·练级·超级石仍在 DOM 中暂时隐藏。面板视觉对齐 [攻略站](https://eeeeeeeedison.github.io/pokecatch-online-guide/) 暗色珊瑚主题（冷灰蓝底 + 胜率 KPI；顶栏黄球 FAB 不变）。开合/选中有轻动效（系统「减少动态效果」时关闭）。活动筛选 / 日属性 / 徽标 / 面板壳·顶栏 Tab 为 light-DOM Web Component（`src/components.js`），样式仍走 `ui.css`
 
 改代码后：先在扩展页点**重新加载**，再对游戏页**硬刷新**（钩子在 `document_start`）。面板版本以标题栏 `v…` 为准，须与 `extension/manifest.json` 一致。
 
 胜率 / 阵容 / 目标 / 推荐 / 练级结果写入 `localStorage`；刷新或 SPA 路由切走再回来，指纹未变时直接复现（卡片上有「缓存 · …」）。
 
-工具栏图标打开说明弹窗（无后台 Service Worker）。页内功能只走 content script，右下角「助手」能开即可。
+工具栏图标打开说明弹窗（无后台 Service Worker）。页内功能只走 content script，顶栏「助手」能开即可。
 
 若同时装着「遇见」等预测扩展，建议只开一个预测面板，避免双浮窗。
 
@@ -71,11 +73,12 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 
 | Tab | 内容 |
 | --- | --- |
+| 可打过 | 实时读存档：下一档精英传说 / 精英联盟专属队各 60 局，筛 ≥25% 可打过清单（真实等级） |
 | 传说 | 已解锁且未捕获的 legend zone / 精英传说 |
 | 联盟 | 剧情四天王/冠军 + 精英联盟 |
 | 活动 | **周二传说超级团体战**与天气窗**超级团体战**：胜率 / **找阵容**（盒内）/ **推荐**（全图鉴，可禁精灵重推）/ 目标（默认打开最便宜达标档，档签标胜率；高难周二不再死盯进阶 0%）；世界首领、今日闪光团体战；**糖果工厂**深度 / 找阵容；**地下通道**深度 / 找阵容 / 练度（期望层与晶洞期望，假想升等阶）。掉落看「超级石」 |
 | 练级 | 读当前队伍，按整体经验效率推荐刷哪、带几只 |
-| 闪光 | 野外下一闪序号（自然 / 星桃）；化石批次也在本页 |
+| 闪光 | 野外下一闪（摘要 KPI + 接下来最多 3 场，标自然/星桃）；化石批次也在本页 |
 | 超级石 | 野外 / 定点掉落与 ETA；超级团体战掉落。窗口内可「看胜率」跳活动 |
 | 收集 | 分区图鉴收录缺口；达成后本区野外/化石异色 ×2 |
 
