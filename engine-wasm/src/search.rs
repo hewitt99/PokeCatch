@@ -1,5 +1,5 @@
 //! Team search engine (`recommend`, `search_box`, `search_target`, `candy`)
-//! supporting `parity` (60), `fast` (200), and `deep` (1000 + Beam + 2-swap).
+//! supporting `parity` (60), `fast` (200 + Beam2 + light 2-swap), and `deep` (1000 + Beam + 2-swap).
 //!
 //! Strictly obeys `.cursor/rules/accuracy-invariant.mdc`:
 //! - Uses the exact `battle.rs` / `modes.rs` trial runner with fixed `pcwr|<key>|<seed>` streams.
@@ -15,7 +15,9 @@ use crate::modes::{
 use crate::underground::{
     run_under_floor_trial, run_under_trial, summarize_under_depth, UnderDepthSummary, UnderRankTip,
 };
-use crate::stats::{choose_move, max_hp, stats_of, Mon, StatContext};
+use crate::stats::{
+    can_get_status, choose_move, learn_of, max_hp, stats_of, Mon, StatContext,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -61,15 +63,15 @@ impl SearchTier {
                 beam_width: 1,
                 two_swap: false,
             },
-            // Fast tier: 24 / 48 / 200 final runs, 1-swap hill climbing
+            // Fast: wider beam + light 2-swap so recommend escapes steel-physical local optima
             Self::Fast => TierConfig {
                 screen: 24,
                 confirm: 48,
                 final_runs: 200,
                 swap_rounds: 8,
-                swap_cands: 24,
-                beam_width: 1,
-                two_swap: false,
+                swap_cands: 32,
+                beam_width: 2,
+                two_swap: true,
             },
             // Deep tier: 48 / 120 / 1000 final runs + Beam + 2-swap
             Self::Deep => TierConfig {
@@ -77,7 +79,7 @@ impl SearchTier {
                 confirm: 120,
                 final_runs: 1000,
                 swap_rounds: 10,
-                swap_cands: 32,
+                swap_cands: 40,
                 beam_width: 3,
                 two_swap: true,
             },
@@ -366,7 +368,12 @@ fn sample_foes_for_heuristic(fight: &FightSpec, data: &GameData) -> Vec<Mon> {
         "zone" | "elite" | "legmega" => {
             let fid = if fight.foe > 0 { fight.foe } else { fight.id };
             let mut e = Mon::new_foe("h0".to_string(), fid, data.cfg.max_level, false);
-            e.rank = fight.tier;
+            // Fight specs may use tier 6/7 for chroma/capture; combat rank caps at 5.
+            e.rank = fight.tier.min(5);
+            if matches!(fight.kind.as_str(), "elite" | "legmega") || fight.tier > 0 {
+                e.elite = fight.tier.min(5);
+                e.rage_max = 1; // mark as boss-like so status heuristic respects BOSS_STATUS
+            }
             foes.push(e);
         }
         "mega" => {
@@ -421,6 +428,129 @@ fn sample_foes_for_heuristic(fight: &FightSpec, data: &GameData) -> Vec<Mon> {
     foes
 }
 
+/// Best damaging-move effectiveness this ally can land on `foe_types` from its learnset.
+fn best_coverage_eff(ally: &Mon, foe_types: &[u8], data: &GameData) -> f64 {
+    let Some(p) = data.poke(ally.id) else {
+        return 1.0;
+    };
+    let mut best = 0.0_f64;
+    for (lv, mid) in learn_of(ally, p, data) {
+        if lv > ally.level {
+            continue;
+        }
+        let mv = &data.moves[mid as usize];
+        let pow = crate::stats::move_power(mv, data);
+        if pow <= 0.0 {
+            continue;
+        }
+        let eff = data.type_eff(mv.ty, foe_types, false);
+        if eff > best {
+            best = eff;
+        }
+    }
+    if best <= 0.0 {
+        1.0
+    } else {
+        best
+    }
+}
+
+/// How well ally types resist the foe's typing (lower incoming mult → higher score).
+fn type_resist_score(ally_types: &[u8], foe_types: &[u8], data: &GameData) -> f64 {
+    if foe_types.is_empty() {
+        return 1.0;
+    }
+    let mut worst = 0.0_f64;
+    for &fty in foe_types {
+        let eff = data.type_eff(fty, ally_types, false);
+        if eff > worst {
+            worst = eff;
+        }
+    }
+    // 0× → 3.0, 0.25× → 2.5, 0.5× → 2.0, 1× → 1.0, 2× → 0.35, 4× → 0.1
+    match worst {
+        x if x <= 0.0 => 3.0,
+        x if x <= 0.25 => 2.5,
+        x if x <= 0.5 => 2.0,
+        x if x <= 1.0 => 1.0,
+        x if x <= 2.0 => 0.35,
+        _ => 0.1,
+    }
+}
+
+fn status_kind_weight(st: crate::data::StatusKind, boss_like: bool) -> f64 {
+    // Elite/legendary bosses shrug off paralysis (BOSS_STATUS.PARA_BLOCK); sleep/freeze still matter.
+    match st {
+        crate::data::StatusKind::Sleep => 1.2,
+        crate::data::StatusKind::Paralysis => {
+            if boss_like {
+                0.28
+            } else {
+                0.85
+            }
+        }
+        crate::data::StatusKind::Burn | crate::data::StatusKind::Poison => 0.7,
+        crate::data::StatusKind::Freeze => 0.95,
+        crate::data::StatusKind::Confusion => 0.45,
+        _ => 0.3,
+    }
+}
+
+/// Best status / disruption utility against a living foe (sleep/para/burn/etc.).
+/// Unlike `pick_status_move` (last learnset hit, mirrors in-battle AI), this takes the **best**
+/// status option so Hypno's Hypnosis is not overshadowed by a later Confusion learn.
+fn status_utility(ally: &Mon, foe: &Mon, data: &GameData) -> f64 {
+    let Some(p) = data.poke(ally.id) else {
+        return 0.0;
+    };
+    let Some(fp) = data.poke(foe.id) else {
+        return 0.0;
+    };
+    let boss_like = foe.elite > 0 || foe.rage_max > 0;
+    let foe_types = fp.type_slice();
+    let mut best = 0.0_f64;
+    for (lv, mid) in learn_of(ally, p, data) {
+        if lv > ally.level {
+            continue;
+        }
+        let mv = &data.moves[mid as usize];
+        let Some((st, raw_ch, _)) = mv.status_effect else {
+            continue;
+        };
+        if crate::stats::move_power(mv, data) > 0.0 {
+            // Damaging+secondary status: weaker for "status core" seeding.
+            continue;
+        }
+        if !can_get_status(foe, st, data) {
+            continue;
+        }
+        if data.type_eff(mv.ty, foe_types, true) == 0.0 {
+            continue;
+        }
+        let chance = if mv.raw_acc > 0.0 {
+            mv.raw_acc.min(mv.status_cap)
+        } else {
+            raw_ch.min(mv.status_cap)
+        };
+        let mut s = status_kind_weight(st, boss_like) * (chance / 100.0).clamp(0.35, 1.0);
+        let offense = p.stats.atk.max(p.stats.spa);
+        if offense <= 85 {
+            s *= 1.85;
+        } else if offense >= 120 {
+            s *= 0.4;
+        }
+        // Soft survivability: boost walls, but do not zero out neutral sleep cores (Hypno).
+        let resist = type_resist_score(p.type_slice(), foe_types, data);
+        s *= 0.65 + 0.35 * resist;
+        let bulk = (p.stats.hp as f64) * ((p.stats.def + p.stats.spd) as f64);
+        s *= (bulk / 18_000.0).clamp(0.55, 1.35);
+        if s > best {
+            best = s;
+        }
+    }
+    best
+}
+
 /// Fast individual matchup score for candidate ranking & initial seed selection.
 pub fn score_candidate(
     fight: &FightSpec,
@@ -428,9 +558,15 @@ pub fn score_candidate(
     foes: &[Mon],
     data: &GameData,
 ) -> f64 {
+    let elite_cap = if is_elite_rules(fight) {
+        // Chroma / capture remap uses tier 6/7 in fight specs; combat caps at V.
+        fight.tier.min(5)
+    } else {
+        0
+    };
     let ctx = StatContext {
         zone_level_cap: None,
-        elite_tier_cap: if is_elite_rules(fight) { fight.tier } else { 0 },
+        elite_tier_cap: elite_cap,
         shiny_bonus_by_region: fight.shiny_bonuses.clone(),
         ally_shiny_bonus_override: None,
         use_hp_boost: true,
@@ -446,10 +582,19 @@ pub fn score_candidate(
     }
 
     let ally_p = data.poke(ally.id);
+    let ally_types = ally_p
+        .map(|p| p.type_slice())
+        .unwrap_or(&[]);
     let mut off_sum = 0.0;
     let mut def_sum = 0.0;
+    let mut resist_sum = 0.0;
+    let mut cover_sum = 0.0;
+    let mut status_sum = 0.0;
     for foe in foes {
         let foe_p = data.poke(foe.id);
+        let foe_types = foe_p
+            .map(|p| p.type_slice())
+            .unwrap_or(&[]);
         let fref = [foe];
         let mv = choose_move(&ally, &fref, fight.weather.as_deref(), fight.is_night, &ctx, data);
         let fst = stats_of(foe, false, &ctx, data);
@@ -494,10 +639,22 @@ pub fn score_candidate(
         };
         let incoming = (fmv.power * fstab * feff * (fatk / adef).sqrt()).max(1.0);
         def_sum += ahp / incoming;
+
+        let cover = best_coverage_eff(&ally, foe_types, data);
+        cover_sum += cover;
+        resist_sum += type_resist_score(ally_types, foe_types, data);
+        status_sum += status_utility(&ally, foe, data);
     }
 
     let nf = foes.len() as f64;
-    (off_sum / nf) * 1.35 + (def_sum / nf) * 35.0 + base_stat_score * 0.15
+    // Coverage / resist / status keep steel walls & status cores ahead of glass ice attackers
+    // that only look strong on a single SE STAB (Latias shiny recommend regression).
+    (off_sum / nf) * 1.15
+        + (def_sum / nf) * 38.0
+        + (cover_sum / nf) * 55.0
+        + (resist_sum / nf) * 70.0
+        + (status_sum / nf) * 95.0
+        + base_stat_score * 0.12
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -580,15 +737,21 @@ pub fn build_seed_teams(
     if is_elite_rules(fight) {
         let mut leg_idxs: Vec<usize> = Vec::new();
         let mut non_leg_idxs: Vec<usize> = Vec::new();
+        let mut seen_legend_base: HashSet<i32> = HashSet::new();
         for (i, e) in pool.iter().enumerate() {
-            if data.poke(e.mon.id).map_or(false, |p| p.is_legend) {
-                leg_idxs.push(i);
-            } else {
-                non_leg_idxs.push(i);
+            if let Some(p) = data.poke(e.mon.id) {
+                if p.is_legend {
+                    // One entry per base species — otherwise Arceus/Genesect formes crowd out Dialga.
+                    if seen_legend_base.insert(p.base_id) {
+                        leg_idxs.push(i);
+                    }
+                } else {
+                    non_leg_idxs.push(i);
+                }
             }
         }
-        // Try 2nd & 3rd best legend as anchor
-        for &li in leg_idxs.iter().skip(1).take(2) {
+        // Top unique matchup legends as anchors (Dialga must not be buried under forme spam)
+        for &li in leg_idxs.iter().take(8) {
             let mut order = Vec::with_capacity(pool.len());
             order.push(li);
             order.extend_from_slice(&non_leg_idxs);
@@ -621,6 +784,262 @@ pub fn build_seed_teams(
         shifted.push(0);
         shifted.push(1);
         push_if_new(fill_greedy(&shifted));
+    }
+
+    // Seed 5–6: Control cores — pack status + unique legend + mega, then resist fill.
+    // Pure heuristic greed prefers glass steel/bug attackers that screen at 0% (Latias shiny).
+    {
+        let foes = sample_foes_for_heuristic(fight, data);
+        let fully_evolved = |id: i32| -> bool {
+            data.evolutions
+                .get(&id)
+                .map_or(true, |edges| edges.is_empty())
+        };
+        let resist_of = |idx: usize| -> f64 {
+            let Some(ap) = data.poke(pool[idx].mon.id) else {
+                return 0.0;
+            };
+            let ally_types = ap.type_slice();
+            let ally = pool[idx].mon.to_mon(data);
+            foes.iter()
+                .map(|f| {
+                    data.poke(f.id).map_or(0.0, |fp| {
+                        type_resist_score(ally_types, fp.type_slice(), data) * 2.0
+                            + best_coverage_eff(&ally, fp.type_slice(), data)
+                    })
+                })
+                .sum()
+        };
+        // Pure sleep support score (Hypno-class). Sing tanks (Lapras/Blissey) look
+        // bulk-pretty but die to dragon STAB / never outpace Hypnosis cores in Mega Raid.
+        let sleep_of = |idx: usize| -> f64 {
+            let id = pool[idx].mon.id;
+            if !fully_evolved(id) {
+                return 0.0;
+            }
+            let Some(p) = data.poke(id) else {
+                return 0.0;
+            };
+            let ally = pool[idx].mon.to_mon(data);
+            let mut best = 0.0_f64;
+            for f in &foes {
+                let Some(fp) = data.poke(f.id) else {
+                    continue;
+                };
+                for (lv, mid) in learn_of(&ally, p, data) {
+                    if lv > ally.level {
+                        continue;
+                    }
+                    let mv = &data.moves[mid as usize];
+                    let Some((st, raw_ch, _)) = mv.status_effect else {
+                        continue;
+                    };
+                    if st != crate::data::StatusKind::Sleep {
+                        continue;
+                    }
+                    if crate::stats::move_power(mv, data) > 0.0 {
+                        continue;
+                    }
+                    if !can_get_status(f, st, data) {
+                        continue;
+                    }
+                    if data.type_eff(mv.ty, fp.type_slice(), true) == 0.0 {
+                        continue;
+                    }
+                    let chance = if mv.raw_acc > 0.0 {
+                        mv.raw_acc.min(mv.status_cap)
+                    } else {
+                        raw_ch.min(mv.status_cap)
+                    };
+                    // Nonlinear accuracy: Spore/Hypnosis beat Sing more than raw %.
+                    let acc = (chance / 100.0).clamp(0.35, 1.0);
+                    let mut s = acc * acc * (0.55 + 0.45 * acc);
+                    let offense = p.stats.atk.max(p.stats.spa);
+                    // Dedicated sleepers only — exclude Gardevoir-class attackers.
+                    if offense > 95 {
+                        continue;
+                    }
+                    if offense <= 75 {
+                        s *= 1.65;
+                    } else if offense <= 85 {
+                        s *= 1.35;
+                    }
+                    // Prefer bulky sleepers (Hypno) over powder glass (Jumpluff).
+                    let bulk = (p.stats.hp as f64) * ((p.stats.def + p.stats.spd) as f64);
+                    s *= (bulk / 15_500.0).clamp(0.4, 1.2);
+                    // Hard resist weight — Lapras ice is 2× to dragon and must lose to Hypno.
+                    let resist = type_resist_score(p.type_slice(), fp.type_slice(), data);
+                    s *= resist.powf(1.15);
+                    // Sing/Yawn tanks with huge bulk but poor matchup still inflate — soft cap.
+                    if chance < 58.0 && resist < 1.2 {
+                        s *= 0.55;
+                    }
+                    best = best.max(s);
+                }
+            }
+            best
+        };
+
+        let mut sleep_idxs: Vec<usize> = (0..pool.len()).collect();
+        sleep_idxs.retain(|&i| sleep_of(i) > 0.05);
+        sleep_idxs.sort_by(|&a, &b| {
+            sleep_of(b)
+                .partial_cmp(&sleep_of(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(
+                    pool[b]
+                        .heuristic
+                        .partial_cmp(&pool[a].heuristic)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+        });
+
+        let mut legend_idxs: Vec<usize> = Vec::new();
+        let mut seen_base: HashSet<i32> = HashSet::new();
+        for (i, e) in pool.iter().enumerate() {
+            if let Some(p) = data.poke(e.mon.id) {
+                if p.is_legend && seen_base.insert(p.base_id) {
+                    legend_idxs.push(i);
+                }
+            }
+        }
+        legend_idxs.sort_by(|&a, &b| {
+            (resist_of(b) * 8.0 + pool[b].heuristic * 0.05)
+                .partial_cmp(&(resist_of(a) * 8.0 + pool[a].heuristic * 0.05))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let mega_idx = pool
+            .iter()
+            .position(|e| data.poke(e.mon.id).map_or(false, |p| p.is_mega));
+        let steel_wall_idx = pool.iter().position(|e| {
+            data.poke(e.mon.id).map_or(false, |p| {
+                !p.is_legend
+                    && !p.is_mega
+                    && fully_evolved(p.id)
+                    && data
+                        .type_by_name
+                        .get("steel")
+                        .map_or(false, |&t| p.has_type(t))
+            })
+        });
+
+        // Micro-probe top sleepers with a fixed legend/mega/wall pack so heuristic
+        // Sing-tanks that screen at 0% do not monopolize every control seed.
+        if !sleep_idxs.is_empty() {
+            let probe_legend = legend_idxs.first().copied();
+            let mut probed: Vec<(usize, f64, usize)> = Vec::new();
+            for &si in sleep_idxs.iter().take(6) {
+                let mut order: Vec<usize> = Vec::with_capacity(8);
+                let mut used = HashSet::new();
+                let mut push = |idx: usize| {
+                    if used.insert(idx) {
+                        order.push(idx);
+                    }
+                };
+                push(si);
+                if let Some(li) = probe_legend {
+                    push(li);
+                }
+                if let Some(mi) = mega_idx {
+                    push(mi);
+                }
+                if let Some(wi) = steel_wall_idx {
+                    push(wi);
+                }
+                let mut rest: Vec<usize> = (0..pool.len()).collect();
+                rest.sort_by(|&a, &b| {
+                    (resist_of(b) * 5.0 + pool[b].heuristic * 0.03)
+                        .partial_cmp(&(resist_of(a) * 5.0 + pool[a].heuristic * 0.03))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                for i in rest {
+                    push(i);
+                }
+                let team = fill_greedy(&order);
+                if team.len() < slots.saturating_sub(1).max(3) {
+                    continue;
+                }
+                let st = eval_team_summary(fight, &team_mon_inputs(&team), 0, 12, data);
+                probed.push((st.wins, sleep_of(si), si));
+            }
+            probed.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            if probed.iter().any(|p| p.0 > 0) {
+                let mut ordered = Vec::with_capacity(sleep_idxs.len());
+                let mut used = HashSet::new();
+                for &(_, _, si) in &probed {
+                    if used.insert(si) {
+                        ordered.push(si);
+                    }
+                }
+                for si in sleep_idxs {
+                    if used.insert(si) {
+                        ordered.push(si);
+                    }
+                }
+                sleep_idxs = ordered;
+            }
+        }
+
+        let mut build_control = |sleep_pick: Option<usize>, legend_pick: Option<usize>| {
+            let mut order: Vec<usize> = Vec::with_capacity(pool.len());
+            let mut used = HashSet::new();
+            let mut push = |idx: usize| {
+                if used.insert(idx) {
+                    order.push(idx);
+                }
+            };
+            if let Some(si) = sleep_pick {
+                push(si);
+            }
+            if let Some(li) = legend_pick {
+                push(li);
+            }
+            if let Some(mi) = mega_idx {
+                push(mi);
+            }
+            if let Some(wi) = steel_wall_idx {
+                push(wi);
+            }
+            let mut rest: Vec<usize> = (0..pool.len()).collect();
+            rest.sort_by(|&a, &b| {
+                (resist_of(b) * 5.0 + sleep_of(b) * 4.0 + pool[b].heuristic * 0.03)
+                    .partial_cmp(&(resist_of(a) * 5.0 + sleep_of(a) * 4.0 + pool[a].heuristic * 0.03))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for i in rest {
+                push(i);
+            }
+            push_if_new(fill_greedy(&order));
+        };
+
+        // Pack several sleep cores × Dialga-class legends (not only sleep_idxs[0]=Sing tank).
+        let sleep_cores: Vec<usize> = sleep_idxs.iter().copied().take(3).collect();
+        if sleep_cores.is_empty() {
+            for &li in legend_idxs.iter().take(6) {
+                build_control(None, Some(li));
+            }
+            build_control(None, None);
+        } else {
+            for &si in &sleep_cores {
+                for &li in legend_idxs.iter().take(6) {
+                    build_control(Some(si), Some(li));
+                }
+                build_control(Some(si), None);
+            }
+        }
+        {
+            let mut by_resist: Vec<usize> = (0..pool.len()).collect();
+            by_resist.sort_by(|&a, &b| {
+                (resist_of(b) * 6.0 + pool[b].heuristic * 0.04)
+                    .partial_cmp(&(resist_of(a) * 6.0 + pool[a].heuristic * 0.04))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            push_if_new(fill_greedy(&by_resist));
+        }
     }
 
     seeds
@@ -966,9 +1385,33 @@ pub fn build_recommend_pool_ex(
         b.heuristic
             .partial_cmp(&a.heuristic)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.mon.shiny.cmp(&b.mon.shiny)) // non-shiny first on ties
             .then_with(|| a.mon.id.cmp(&b.mon.id))
     });
-    pool
+
+    // Collapse shiny/non-shiny twins when the heuristic is effectively tied.
+    // Otherwise the top-N swap window is half-wasted on duplicates (Latias shiny regression).
+    let mut collapsed: Vec<PoolEntry> = Vec::with_capacity(pool.len());
+    let mut best_by_id: HashMap<i32, usize> = HashMap::new();
+    for e in pool {
+        if let Some(&idx) = best_by_id.get(&e.mon.id) {
+            let prev = &collapsed[idx];
+            // Keep the first (already non-shiny-preferring on ties) unless this one scores higher.
+            if e.heuristic > prev.heuristic + 1e-6 {
+                collapsed[idx] = e;
+            }
+        } else {
+            best_by_id.insert(e.mon.id, collapsed.len());
+            collapsed.push(e);
+        }
+    }
+    collapsed.sort_by(|a, b| {
+        b.heuristic
+            .partial_cmp(&a.heuristic)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.mon.id.cmp(&b.mon.id))
+    });
+    collapsed
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2370,5 +2813,129 @@ mod target_tests {
         assert!(meets_target_rate(&pstats));
         assert_eq!(pruned[0].tag.as_deref(), Some("owned"));
         assert_eq!(pruned[0].mon.rank, 0);
+    }
+
+    #[test]
+    fn fits_team_enforces_single_mega_and_single_group_across_modes() {
+        let gd = load_gd();
+        for p in &gd.pokemon {
+            if p.is_mega {
+                assert_eq!(p.being_id, crate::data::MEGA_GROUP_ID, "mega {} being_id", p.id);
+                assert_eq!(p.species_id, crate::data::MEGA_GROUP_ID, "mega {} species_id", p.id);
+            }
+        }
+        assert_eq!(gd.poke(386).and_then(|p| p.single_group.as_deref()), Some("386"));
+
+        let legmega = make_fight("legmega:77191:7", "legmega", 77191, 77191, "kalos", 1);
+        let wb = make_fight("wb:493", "wb", 493, 493, "", 0);
+
+        let m_venu = make_entry("m_venu", 70031, 100, 0, false);
+        let m_charx = make_entry("m_charx", 70061, 100, 0, false);
+        let p_kyogre = make_entry("p_kyogre", 73821, 100, 0, false);
+        let m_mewtwo = make_entry("m_mewtwo", 71501, 100, 0, false);
+        let mewtwo = make_entry("mewtwo", 150, 100, 0, false);
+        let venu = make_entry("venu", 3, 100, 0, false);
+
+        // Two Megas blocked in both elite (legmega) and non-elite (wb) modes.
+        assert!(!fits_team(&legmega, &[m_venu.clone()], &m_charx, &gd));
+        assert!(!fits_team(&wb, &[m_venu.clone()], &m_charx, &gd));
+        // Primal Groudon/Kyogre count as Mega too.
+        assert!(!fits_team(&legmega, &[p_kyogre.clone()], &m_venu, &gd));
+        assert!(!fits_team(&wb, &[p_kyogre.clone()], &m_venu, &gd));
+        // Legend Mega consumes both the Mega and Legend slot in legmega.
+        assert!(!fits_team(&legmega, &[m_mewtwo.clone()], &mewtwo, &gd));
+        assert!(!fits_team(&legmega, &[m_mewtwo.clone()], &m_venu, &gd));
+        // One normal Mega + one normal Legend + same-base non-Mega allowed (matches Game.speciesOf).
+        assert!(fits_team(&legmega, &[m_venu.clone()], &mewtwo, &gd));
+        assert!(fits_team(&legmega, &[m_venu, mewtwo], &venu, &gd));
+
+        // Exclusive form group (Deoxys 386) shares numeric species_id/being_id.
+        let deoxys_forms: Vec<_> = gd
+            .pokemon
+            .iter()
+            .filter(|p| p.single_group.as_deref() == Some("386"))
+            .collect();
+        if deoxys_forms.len() >= 2 {
+            let d1 = make_entry("d1", deoxys_forms[0].id, 100, 0, false);
+            let d2 = make_entry("d2", deoxys_forms[1].id, 100, 0, false);
+            assert!(!fits_team(&wb, &[d1], &d2, &gd));
+        }
+
+        // Elite trial also trims a second Mega at battle start (matches Game.eliteTeam).
+        let r_single = crate::battle::run_trial(
+            &legmega,
+            &[m_charx.mon.clone()],
+            1000,
+            &gd,
+            false,
+        );
+        let r_double = crate::battle::run_trial(
+            &legmega,
+            &[m_charx.mon, m_mewtwo.mon],
+            1000,
+            &gd,
+            false,
+        );
+        assert_eq!(r_single.win, r_double.win);
+        assert!((r_single.prog - r_double.prog).abs() < 1e-12);
+    }
+
+
+
+
+
+
+
+
+    /// Latias shiny recommend regression: old fast search stuck on ~9% ice/steel physical
+    /// cores; improved heuristic + wider fast beam must clear a weak baseline floor.
+    #[test]
+    fn recommend_fast_latias_shiny_beats_weak_steel_physical_floor() {
+        let gd = load_gd();
+        // tier 6 = chroma/shiny stage (maps to elite V combat strength)
+        let fight = make_fight("legmega:73801:6", "legmega", 73801, 73801, "kalos", 6);
+
+        let weak = vec![
+            make_entry("w1", 64602, 100, 5, true),  // White Kyurem
+            make_entry("w2", 589, 100, 5, true),    // Escavalier
+            make_entry("w3", 72821, 100, 5, false), // Mega Gardevoir
+            make_entry("w4", 282, 100, 5, true),    // Gardevoir
+            make_entry("w5", 212, 100, 5, true),    // Scizor
+            make_entry("w6", 625, 100, 5, true),    // Bisharp
+        ];
+        let weak_mi = team_mon_inputs(&weak);
+        let (weak_stats, _) = eval_team_seeds(&fight, &weak_mi, 1000, 80, &gd);
+
+        let rec = search_recommend(&fight, SearchTier::Fast, &[], Some(5), &gd)
+            .expect("recommend must return a team");
+        assert_eq!(rec.rank, 5);
+        assert!(
+            beats(&rec.stats, &weak_stats) || rec.stats.rate + 1e-9 >= 0.20,
+            "fast recommend should beat the known-weak steel/ice core or reach ≥20% on Latias shiny; \
+             got recommend {}/{} ({:.1}%) vs weak {}/{} ({:.1}%) team={:?}",
+            rec.stats.wins,
+            rec.stats.n,
+            rec.stats.rate * 100.0,
+            weak_stats.wins,
+            weak_stats.n,
+            weak_stats.rate * 100.0,
+            rec.team.iter().map(|e| e.mon.id).collect::<Vec<_>>(),
+        );
+        // Prefer finding Dialga (483) or another steel wall / status core over pure ice spam.
+        let ids: HashSet<i32> = rec.team.iter().map(|e| e.mon.id).collect();
+        let steel_ty = gd.type_by_name.get("steel").copied();
+        let has_counter = ids.contains(&483) // Dialga
+            || ids.contains(&437) // Bronzong
+            || ids.contains(&97) // Hypno
+            || ids.iter().any(|&id| {
+                gd.poke(id).map_or(false, |p| {
+                    p.is_legend && steel_ty.map_or(false, |t| p.has_type(t))
+                })
+            });
+        assert!(
+            has_counter || rec.stats.rate + 1e-9 >= 0.35,
+            "expected a type-resist/status counter piece (or ≥35% if another axis wins); team={:?}",
+            rec.team.iter().map(|e| (e.mon.id, e.mon.shiny)).collect::<Vec<_>>(),
+        );
     }
 }

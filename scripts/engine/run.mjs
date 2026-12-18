@@ -4,6 +4,7 @@ import { createService } from './service.mjs';
 import { createWasmService } from './wasm-service.mjs';
 
 const help = `用法：npm run engine -- [选项]
+  手册：docs/node-cli.md（模式 / 场次键 / 快照 / BOX / 排障）
   --list                       列出场次；加 --json 查看活动模板
   --inspect --box box.txt      查看导入诊断和个体行号
   --fight zone:150             指定场次；默认读取当前目录的 box.txt（recommend 可免 box）
@@ -19,6 +20,7 @@ const help = `用法：npm run engine -- [选项]
   --level real|max             原等级或满级（默认）；目标与推荐仅支持满级
   --exclude 49316,72081        推荐模式禁用物种 id（该 id 的非异色+异色；不连带基种）
   --snapshot 文件.json         本地场次快照或手选条件
+  --candy-type fire            糖果工厂日属性（离线必填；勿默认猜测）
   --when ISO时间               固定模拟时间（建议注明时区）
   --version app.<hash>.js      选择 dist 中的本地客户端
   --extra 120                  常规战另跑复核，不改变定稿局数
@@ -41,7 +43,7 @@ function print(label, row) {
 async function main() {
   const { values: v } = parseArgs({ options: {
     ...Object.fromEntries(['help','list','inspect','json'].map(key => [key, { type: 'boolean' }])),
-    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks']
+    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks','candy-type']
       .map(key => [key, { type: 'string' }])),
   } });
   if (v.help || !(v.fight || v.list || v.inspect)) return console.log(help);
@@ -86,6 +88,7 @@ async function main() {
     slot: v.slot,
     with: v.with,
     ranks: v.ranks,
+    candyType: v['candy-type'],
     team: v.team?.split(','), level: mode === 'recommend' || mode === 'multi' ? 'max' : (mode === 'xp' ? (level || 'real') : level),
     exclude: v.exclude,
     text,

@@ -158,8 +158,18 @@ function events(N, add, now) {
     }
   }
   if (N.CandyRun && C.CANDY_RUN) {
-    add({ key: 'candy', kind: 'candy', team: 'candy', title: '糖果工厂', size: C.CANDY_RUN.TEAM,
-      template: template({ ...dailyWindow, day, type: 'water', start: 1, best: 0 }) });
+    // Offline has no Cloud day type — never invent water/fire; UI/CLI must pick.
+    add({
+      key: 'candy',
+      kind: 'candy',
+      team: 'candy',
+      title: '糖果工厂',
+      subtitle: '请选择今日敌方属性后再计算（离线无法自动同步）',
+      size: C.CANDY_RUN.TEAM,
+      needType: true,
+      type: null,
+      template: template({ ...dailyWindow, day, start: 1, best: 0 }),
+    });
   }
   if (C.UNDERGROUND?.THEMES?.length) {
     const themes = C.UNDERGROUND.THEMES;

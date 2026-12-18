@@ -35,6 +35,20 @@ const KIND_LABELS = {
   underground: '地下通道（深度 / 练度）',
 };
 
+const KIND_PILL_LABELS = {
+  all: '全部玩法',
+  zone: '普通传说',
+  elite: '精英传说 I–V',
+  gym: '剧情联盟',
+  league: '精英联盟',
+  legmega: '周二超级团战',
+  mega: '天气超级团战',
+  wb: '世界首领',
+  raid: '闪光团体战',
+  candy: '糖果工厂',
+  underground: '地下通道',
+};
+
 const MODE_LABELS = {
   recommend: '全图鉴推荐',
   search: '盒内配对',
@@ -53,6 +67,9 @@ const TYPE_ZH = {
   fighting: '格斗', poison: '毒', ground: '地面', flying: '飞行', psychic: '超能',
   bug: '虫', rock: '岩石', ghost: '幽灵', dragon: '龙', dark: '恶', steel: '钢', fairy: '妖精',
 };
+
+/** CandyRun.TYPES — offline must pick; never invent water/fire. */
+const CANDY_TYPES = Object.keys(TYPE_ZH);
 
 /** CONFIG.UNDERGROUND.THEMES[].name is French in the client; catalog keys are stable. */
 const UNDER_THEME_ZH = {
@@ -74,9 +91,40 @@ function underThemeZh(themeOrKey) {
   return key;
 }
 
-/** Localize underground catalog row for display (covers stale game_data titles). */
+function candyTypeDay(type) {
+  const zh = TYPE_ZH[type] || type;
+  return zh ? `今日${zh}系` : '';
+}
+
+/** Offline candy day-type is manual only — never fall back to catalog/snapshot type. */
+function effectiveCandyType() {
+  return state.candyType && CANDY_TYPES.includes(state.candyType) ? state.candyType : '';
+}
+
+/** Localize catalog row for display (covers stale game_data titles). */
 function localizeFight(f) {
-  if (!f || f.kind !== 'underground') return f;
+  if (!f) return f;
+  if (f.kind === 'candy') {
+    const type = effectiveCandyType();
+    const typeDay = candyTypeDay(type);
+    const start = f.start ?? f.template?.start ?? 1;
+    const day = f.day || f.template?.day || '';
+    const tpl = f.template ? { ...f.template, type: type || null } : { type: type || null };
+    return {
+      ...f,
+      type: type || null,
+      typeDay,
+      needType: !type,
+      day,
+      template: tpl,
+      key: type ? `candy:${day || 'offline'}:${type}:${start}` : 'candy',
+      title: typeDay ? `糖果工厂 · ${typeDay}` : '糖果工厂 · 请选日属性',
+      subtitle: typeDay
+        ? `${typeDay} · 出发 ${start}（敌方属性；己方不限）`
+        : '请选择今日敌方属性后再计算（离线不会默认水系/火系）',
+    };
+  }
+  if (f.kind !== 'underground') return f;
   const theme = f.theme || String(f.key || '').split(':')[1] || '';
   const zh = underThemeZh(theme);
   const types = f.template?.types || f.types || [];
@@ -103,6 +151,8 @@ const state = {
   selectedFightKey: null,
   /** @type {Set<string>} underground theme keys for multi-plan */
   selectedThemes: new Set(UNDER_THEME_KEYS.slice(0, 4)),
+  /** @type {string|null} candy factory day type (manual; required offline) */
+  candyType: null,
   mode: 'recommend',
   tier: 'fast',
   level: 'max',
@@ -242,28 +292,60 @@ function renderKinds() {
     btn.className = 'chip';
     btn.dataset.kind = k;
     btn.setAttribute('aria-pressed', String(k === state.selectedKind));
-    btn.textContent =
-      k === 'all' ? KIND_LABELS.all : `${KIND_LABELS[k] || k}（${counts.get(k)}）`;
+    btn.textContent = KIND_PILL_LABELS[k] || KIND_LABELS[k] || k;
+    const full = KIND_LABELS[k] || k;
+    btn.title = k === 'all' ? `${full} · 共 ${state.fights.length} 场` : `${full} · ${counts.get(k)} 场`;
     btn.addEventListener('click', () => {
       state.selectedKind = k;
-      if (k === 'underground' && state.mode === 'target') state.mode = 'multi';
-      if (k !== 'underground' && state.mode === 'multi') state.mode = 'search';
       renderKinds();
       renderFightOptions();
-      renderUnderPanel();
       renderMode();
     });
     wrap.appendChild(btn);
   }
 }
 
+function renderCandyPanel() {
+  const f = currentFight();
+  const show =
+    state.selectedKind === 'candy' ||
+    (state.selectedKind === 'all' && f?.kind === 'candy');
+  const panel = $('candyPanel');
+  if (!panel) return;
+  panel.hidden = !show;
+  if (!show) return;
+  const wrap = $('candyTypeChips');
+  wrap.innerHTML = '';
+  for (const ty of CANDY_TYPES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip';
+    btn.dataset.candyType = ty;
+    btn.setAttribute('aria-pressed', String(state.candyType === ty));
+    btn.textContent = TYPE_ZH[ty] || ty;
+    btn.addEventListener('click', () => {
+      state.candyType = ty;
+      renderCandyPanel();
+      renderFightOptions();
+      renderMode();
+      updateRunEnabled();
+      renderSummary();
+    });
+    wrap.appendChild(btn);
+  }
+  const day = candyTypeDay(state.candyType);
+  $('candyTypeHint').textContent = day
+    ? `已选 ${day}：敌方为该属性，己方不限、优先克制。与游戏「今日属性」不一致时请改选。`
+    : '离线无法同步云端日属性，请按游戏内今日属性点选；未选中不可计算（不会默认水系/火系）。';
+}
+
 function renderUnderPanel() {
   const under = state.selectedKind === 'underground';
-  $('underPanel').hidden = !under;
-  const multiBtn = document.querySelector('[data-mode="multi"]');
-  if (multiBtn) multiBtn.hidden = !under;
-  $('fightPickBlock').hidden = under && state.mode === 'multi';
-  if (!under) return;
+  $('underPanel').hidden = !under || state.mode !== 'multi';
+  if (under && state.mode === 'multi') $('fightPickBlock').hidden = true;
+  else if ($('fightPickBlock')) $('fightPickBlock').hidden = false;
+  renderCandyPanel();
+  if (!under || state.mode !== 'multi') return;
   const wrap = $('themeChips');
   wrap.innerHTML = '';
   const selected = [...state.selectedThemes];
@@ -321,6 +403,7 @@ function renderFightOptions() {
   }
   sel.value = state.selectedFightKey;
   renderSpotlight();
+  renderCandyPanel();
 }
 
 function renderSpotlight() {
@@ -331,6 +414,7 @@ function renderSpotlight() {
     $('subtitle').textContent = '';
     $('fightKey').textContent = '';
     updateRunEnabled();
+    renderCandyPanel();
     return;
   }
   $('fightTitle').textContent = f.title || f.key;
@@ -338,41 +422,149 @@ function renderSpotlight() {
   $('subtitle').textContent = f.subtitle || '';
   $('fightKey').textContent = f.key;
   renderMode();
+  renderCandyPanel();
 }
 
 function depthOnlyKind(kind) {
   return kind === 'underground' || kind === 'candy';
 }
 
-function renderMode() {
-  const underKind = state.selectedKind === 'underground';
-  if (!underKind && state.mode === 'multi') state.mode = 'search';
-  if (underKind && state.mode === 'target') state.mode = 'multi';
-  for (const btn of document.querySelectorAll('[data-mode]')) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.mode === state.mode));
+function fightPhase(fight) {
+  if (!fight) return null;
+  if (fight.phase) return fight.phase;
+  const key = String(fight.key || '');
+  if (key.includes(':shield')) return 'shield';
+  if (key.includes(':capture')) return 'capture';
+  return null;
+}
+
+/**
+ * Converge mode chips by kind filter (+ selected fight when kind=all / wb).
+ * underground → depth + box + multi; candy / wb-shield → no target; win-rate kinds → full set.
+ */
+function modesForKind(kind, fight = null) {
+  const f = fight || (kind === 'all' || kind === 'wb' ? currentFight() : null);
+  const effective = kind === 'all' ? f?.kind || null : kind;
+
+  if (kind === 'underground') return ['recommend', 'search', 'multi'];
+  if (effective === 'underground') return ['recommend', 'search'];
+  if (effective === 'candy') return ['recommend', 'search'];
+  if (effective === 'wb') {
+    return fightPhase(f) === 'shield'
+      ? ['recommend', 'search']
+      : ['recommend', 'search', 'target'];
   }
+  return ['recommend', 'search', 'target'];
+}
+
+function ensureAllowedMode(allowed) {
+  if (!allowed.length) return;
+  if (allowed.includes(state.mode)) return;
+  if (state.mode === 'target' && allowed.includes('multi')) {
+    state.mode = 'multi';
+    return;
+  }
+  state.mode = allowed.includes('recommend') ? 'recommend' : allowed[0];
+}
+
+function modeButtonCopy(mode, kind, fight) {
+  const effective = kind === 'all' ? fight?.kind || kind : kind;
+  const phase = fightPhase(fight);
+  if (mode === 'recommend') {
+    if (effective === 'underground') return ['全图鉴深度', '假想满级 · 3 人队期望层'];
+    if (effective === 'candy') return ['全图鉴深度', '假想满级 · 期望深度'];
+    if (effective === 'wb' && phase === 'shield') return ['护盾伤害', '全图鉴 · 最高期望伤害'];
+    return ['全图鉴推荐', '假想满级 · 可禁变体重推'];
+  }
+  if (mode === 'search') {
+    if (effective === 'underground') return ['盒内配对', '深度 MC · 练度建议'];
+    if (effective === 'candy') return ['盒内阵容', '探针筛选 · 期望深度'];
+    if (effective === 'wb' && phase === 'shield') return ['盒内伤害', '仅搜盒子已有个体'];
+    return ['盒内配对', '仅搜盒子已有个体'];
+  }
+  if (mode === 'multi') return ['多通道配队', '互斥 3 人队 · 晶洞期望'];
+  if (mode === 'target') return ['提升目标', '升阶 / Mega / 缺口'];
+  return [MODE_LABELS[mode] || mode, ''];
+}
+
+function modeHintText(mode, kind, fight) {
+  const effective = kind === 'all' ? fight?.kind || kind : kind;
+  const phase = fightPhase(fight);
+  if (mode === 'multi') {
+    return '多通道配队：按勾选主题拆出互斥 3 人队，优先传说晶洞期望合计；离线未核实当日已用/外出。需先导入 BOX。';
+  }
+  if (mode === 'recommend') {
+    if (effective === 'underground') {
+      return '地下通道：全图鉴 3 人队深度推演；结果为期望层与晶洞期望，不是胜率%。';
+    }
+    if (effective === 'candy') {
+      const day = fight?.typeDay || candyTypeDay(effectiveCandyType());
+      return day
+        ? `糖果工厂（${day}）：敌方为该属性；己方不限、优先克制。全图鉴深度推演，结果为期望层 / 中位层。`
+        : '糖果工厂：请先点选今日敌方属性；未选不可算。结果为期望层 / 中位层，不是胜率%。';
+    }
+    if (effective === 'wb' && phase === 'shield') {
+      return '世界首领护盾：全图鉴推最高期望伤害阵容（非胜率）。可禁用变体后重推。';
+    }
+    return '全图鉴假想满级，按 0 阶→最高等阶找最低稳赢档；点「禁用」禁变体后重推，点卡片可换非异色试算。';
+  }
+  if (mode === 'search') {
+    if (effective === 'underground') {
+      return '地下通道盒内配对：探针筛选 → 深度 MC；并给出假想升一阶的练度建议（传说宝石需自备）。需先导入 BOX。';
+    }
+    if (effective === 'candy') {
+      const day = fight?.typeDay || candyTypeDay(effectiveCandyType());
+      return day
+        ? `糖果工厂盒内阵容（${day}）：敌方为该属性；己方不限、优先克制。探针筛选 → 深度 MC。需先导入 BOX。`
+        : '糖果工厂盒内阵容：请先点选今日敌方属性，再导入 BOX 后推演。';
+    }
+    if (effective === 'wb' && phase === 'shield') {
+      return '护盾盒内伤害：只从盒子可用个体中推最高期望伤害。需先导入 BOX。';
+    }
+    return '只搜索盒子里已有、且符合本场资格的个体（可用 / 已有双轨）。需先导入 BOX。';
+  }
+  return '假想满级目标四档：列出升阶、超级进化、捕捉等缺口，达标线为定稿 ≥90%。需先导入 BOX。';
+}
+
+function renderMode() {
   const f = currentFight();
-  const depthOnly = depthOnlyKind(f?.kind) || underKind;
+  const allowed = modesForKind(state.selectedKind, f);
+  ensureAllowedMode(allowed);
+
+  for (const btn of document.querySelectorAll('[data-mode]')) {
+    const mode = btn.dataset.mode;
+    const on = allowed.includes(mode);
+    btn.hidden = !on;
+    btn.setAttribute('aria-pressed', String(on && mode === state.mode));
+    if (on) {
+      const [title, sub] = modeButtonCopy(mode, state.selectedKind, f);
+      btn.replaceChildren(
+        document.createTextNode(title),
+        Object.assign(document.createElement('small'), { textContent: sub }),
+      );
+    }
+  }
+
   const needsBox = state.mode === 'search' || state.mode === 'target' || state.mode === 'multi';
-  $('modeHint').textContent =
-    state.mode === 'multi'
-      ? '多通道配队：按勾选主题拆出互斥 3 人队，优先传说晶洞期望合计；离线未核实当日已用/外出。需先导入 BOX。'
-      : f?.kind === 'underground' && state.mode === 'recommend'
-        ? '地下通道：全图鉴 3 人队深度推演；结果为期望层与晶洞期望，不是胜率%。'
-        : f?.kind === 'underground' && state.mode === 'search'
-          ? '地下通道盒内配对：探针筛选 → 深度 MC；并给出假想升一阶的练度建议（传说宝石需自备）。需先导入 BOX。'
-          : state.mode === 'recommend'
-            ? '全图鉴假想满级，按 0 阶→最高等阶找最低稳赢档；可点击结果卡禁用异色 / Mega / 异色Mega 变体后重推。'
-            : state.mode === 'search'
-              ? '只搜索盒子里已有、且符合本场资格的个体（可用 / 已有双轨）。需先导入 BOX。'
-              : '假想满级目标四档：列出升阶、超级进化、捕捉等缺口，达标线为定稿 ≥90%。需先导入 BOX。';
-  $('levelRow').hidden = state.mode !== 'search';
-  $('banPanel').hidden = state.mode !== 'recommend';
-  $('fightPickBlock').hidden = state.mode === 'multi';
+  $('modeHint').textContent = modeHintText(state.mode, state.selectedKind, f);
   if (needsBox && !hasBox()) {
     $('modeHint').textContent += ' （尚未导入盒子，请先点「导入 BOX」。）';
   }
-  if (underKind) renderUnderPanel();
+  $('levelRow').hidden = state.mode !== 'search';
+  $('banPanel').hidden = state.mode !== 'recommend';
+  const banHint = $('banHint');
+  if (banHint) {
+    const depthKind =
+      state.selectedKind === 'candy' ||
+      state.selectedKind === 'underground' ||
+      f?.kind === 'candy' ||
+      f?.kind === 'underground';
+    banHint.textContent = depthKind
+      ? '全图鉴深度：点「禁用」按变体精确禁用后「按禁用重推」（异色/普通分禁；深度场次无平替试算）。'
+      : '全图鉴推荐：点「禁用」按变体精确禁用后「按禁用重推」；点卡片或「换非异色」可把异色换成普通种再试算（不连带禁普通种）。';
+  }
+  $('fightPickBlock').hidden = state.mode === 'multi';
+  renderUnderPanel();
   updateRunEnabled();
   renderSummary();
 }
@@ -384,7 +576,7 @@ function renderTier() {
   $('tierHint').textContent =
     state.tier === 'deep'
       ? '深度档：初筛 48 / 确认 120 / 定稿 1000 局，并启用 Beam + 2-swap 深度搜索。'
-      : '快速档：初筛 24 / 确认 48 / 定稿 200 局。';
+      : '快速档：初筛 24 / 确认 48 / 定稿 200 局（Beam 2 + 轻量 2-swap）。';
   renderSummary();
 }
 
@@ -420,8 +612,14 @@ function updateRunEnabled() {
   const needsBox = state.mode === 'search' || state.mode === 'target' || state.mode === 'multi';
   const multiOk = state.mode !== 'multi' || state.selectedThemes.size >= 1;
   const fightOk = state.mode === 'multi' ? state.selectedKind === 'underground' : !!f;
+  const candyOk = !(f?.kind === 'candy' && !effectiveCandyType());
   $('run').disabled =
-    state.running || !state.pool.ready || !fightOk || (needsBox && !hasBox()) || !multiOk;
+    state.running ||
+    !state.pool.ready ||
+    !fightOk ||
+    (needsBox && !hasBox()) ||
+    !multiOk ||
+    !candyOk;
 }
 
 function monLabel(id, shiny) {
@@ -479,13 +677,22 @@ function teamGridHtml(team, { banable = false, subCtx = null } = {}) {
     .map((m, i) => {
       const key = banKey(m.id, !!m.shiny);
       const isBanned = banable && state.excludeKeys.has(key);
+      const shiny = !!m.shiny;
       const types = (m.types || []).map((t) => TYPE_ZH[t] || t).join('/');
       const flags = [`Lv.${m.level || 100}`, `${m.rank || 0}阶`].join(' · ');
-      const banAttr = banable
-        ? `data-toggle-ban="${esc(key)}" title="点击切换禁用 ${esc(m.name)}"`
-        : 'disabled';
+      // Prefer 平替 as the card action when available — ban is a separate chip
+      // so "换成非异色再计算" is one click away (opens dialog on 同种普通).
+      let cardAttr = 'disabled';
+      if (subCtx) {
+        const tip = shiny
+          ? `点击换成非异色并试算 ${esc(m.name)}`
+          : `点击打开平替 ${esc(m.name)}`;
+        cardAttr = `data-open-sub="${esc(subCtx)}" data-sub-slot="${i}" title="${tip}"`;
+      } else if (banable) {
+        cardAttr = `data-toggle-ban="${esc(key)}" title="点击切换禁用 ${esc(m.name)}"`;
+      }
       const card = `
-        <button type="button" class="mon-card ${isBanned ? 'banned' : ''}" ${banAttr}>
+        <button type="button" class="mon-card ${isBanned ? 'banned' : ''}" ${cardAttr}>
           <div class="mon-top">
             <span class="mon-slot">#${i + 1}</span>
             <span class="mon-meta">${esc(types)}</span>
@@ -495,10 +702,20 @@ function teamGridHtml(team, { banable = false, subCtx = null } = {}) {
           ${isBanned ? '<span class="mon-ban-hint">已加入禁用列表</span>' : ''}
         </button>`;
       if (!subCtx) return card;
+      const banBtn = banable
+        ? `<button type="button" class="mon-ban-btn ${isBanned ? 'on' : ''}" data-toggle-ban="${esc(key)}" title="${
+            isBanned ? '从禁用名单移除' : '禁用该变体后点「按禁用重推」（异色/普通分禁）'
+          }">${isBanned ? '已禁' : '禁用'}</button>`
+        : '';
+      const subLabel = shiny ? '换非异色' : '平替';
+      const subTip = shiny
+        ? `换成非异色 ${esc(m.name)} 并试算 R0–R5`
+        : `替换 #${i + 1} ${esc(m.name)} 并试算 R0–R5`;
       return `
         <div class="mon-card-wrap">
           ${card}
-          <button type="button" class="mon-sub-btn" data-open-sub="${esc(subCtx)}" data-sub-slot="${i}" title="替换 #${i + 1} ${esc(m.name)} 并试算 R0–R5">平替</button>
+          ${banBtn}
+          <button type="button" class="mon-sub-btn" data-open-sub="${esc(subCtx)}" data-sub-slot="${i}" title="${subTip}">${subLabel}</button>
         </div>`;
     })
     .join('');
@@ -662,7 +879,7 @@ function renderHistory() {
         rec.mode === 'recommend'
           ? rec.exclude?.length
             ? `<span class="meta">本条已禁用 ${rec.exclude.length} 变体</span>`
-            : `<span class="meta">点击精灵可禁用该变体</span>`
+            : `<span class="meta">点「禁用」禁变体；点卡片可换非异色试算</span>`
           : `<span class="meta">${esc(MODE_LABELS[rec.mode] || '')}</span>`;
 
       const canRerunBan = rec.mode === 'recommend' && state.excludeKeys.size;
@@ -703,6 +920,7 @@ function setRunningUI(running, label = '') {
   $('run').hidden = running;
   $('stop').hidden = !running;
   $('config').disabled = running || !state.pool.ready;
+  $('kindConfig').disabled = running || !state.pool.ready;
   $('importBox').disabled = running || !state.pool.ready;
   $('clearBox').disabled = running || !state.pool.ready;
   $('runningBanner').hidden = !running;
@@ -742,6 +960,11 @@ async function runSimulation(overrideFightKey = null, overrideMode = null) {
   }
   if (multi && state.selectedThemes.size < 1) {
     $('runError').textContent = '请至少勾选 1 个地下主题';
+    $('runError').hidden = false;
+    return;
+  }
+  if (!multi && f?.kind === 'candy' && !effectiveCandyType()) {
+    $('runError').textContent = '请先点选糖果工厂今日敌方属性（离线不会默认水系/火系）';
     $('runError').hidden = false;
     return;
   }
@@ -1040,8 +1263,16 @@ function renderSubPickList() {
   const boxRows = state.boxDoc?.rows || [];
   const boxIds = new Set(boxRows.map((r) => Number(r.id)));
   const all = (state.pool.gameData.pokemon || []).filter((p) => !p.is_art);
+  const byId = state.pool.pokeMap;
 
   const matched = [];
+  const seen = new Set();
+  const push = (p) => {
+    if (!p || p.is_art || seen.has(p.id)) return;
+    seen.add(p.id);
+    matched.push(p);
+  };
+
   for (const p of all) {
     if (boxOnly && !boxIds.has(p.id)) continue;
     if (q) {
@@ -1052,9 +1283,22 @@ function renderSubPickList() {
         String(p.en || '').toLowerCase().includes(q);
       if (!hit) continue;
     }
-    matched.push(p);
+    push(p);
     if (matched.length >= 120) break;
   }
+
+  // Keep current / replaced species visible even when outside the first 120 rows
+  // (e.g. Dialga #483) so the select doesn't look empty after picking 同种普通.
+  for (const id of [s.selectedId, s.baseTeam[s.slotIdx]?.id]) {
+    const n = Number(id);
+    if (!Number.isInteger(n) || n <= 0 || seen.has(n)) continue;
+    const p = byId.get(n);
+    if (!p || p.is_art) continue;
+    if (boxOnly && !boxIds.has(n)) continue;
+    matched.unshift(p);
+    seen.add(n);
+  }
+
   const sel = $('subPick');
   sel.innerHTML = matched
     .map((p) => {
@@ -1280,6 +1524,7 @@ async function boot() {
     $('build').textContent = `客户端 ${info.meta?.file || '?'} · SHA256 ${(info.meta?.sha256 || '').slice(0, 12)} · ${info.cores} Web Workers`;
 
     $('config').disabled = false;
+    $('kindConfig').disabled = false;
     $('importBox').disabled = false;
     $('clearBox').disabled = false;
     renderKinds();

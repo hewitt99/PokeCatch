@@ -23,9 +23,9 @@ export const TIER_CONFIG = {
     confirm: 48,
     finalRuns: 200,
     swapRounds: 8,
-    swapCands: 24,
-    beamWidth: 1,
-    twoSwap: false,
+    swapCands: 32,
+    beamWidth: 2,
+    twoSwap: true,
   },
   deep: {
     key: 'deep',
@@ -34,7 +34,7 @@ export const TIER_CONFIG = {
     confirm: 120,
     finalRuns: 1000,
     swapRounds: 10,
-    swapCands: 32,
+    swapCands: 40,
     beamWidth: 3,
     twoSwap: true,
   },
@@ -393,9 +393,14 @@ export class WasmPool {
         }));
     }
     if (entry.kind === 'candy') {
-      spec.candy_type = tpl.type || 'fire';
-      spec.candy_day = tpl.day || '2026-01-01';
-      spec.candy_start = 1;
+      // Offline UI must pass an explicit day type; do not inherit stale catalog/snapshot type.
+      const candyType = entry.type || '';
+      if (!candyType) {
+        throw new Error('糖果工厂缺少日属性：请先选择今日敌方属性（勿用默认值硬算）');
+      }
+      spec.candy_type = candyType;
+      spec.candy_day = tpl.day || entry.day || '2026-01-01';
+      spec.candy_start = Math.max(1, Math.floor(+(entry.start ?? tpl.start ?? 1)));
       spec.candy_dex_max = 493;
       spec.candy_max_floor = 200;
     }
@@ -426,11 +431,13 @@ export class WasmPool {
 
     // Special case 1: WorldBoss Shield (deterministic damage planner over full dex at Lv.100 Rank 5)
     if (fight.kind === 'wb' && fight.phase === 'shield') {
-      onProgress?.({ label: '计算世界首领护盾最高伤害阵容…', runs: 1, total: 1 });
+      // Single-op path: no live trial counter — indeterminate footer (total=0).
+      onProgress?.({ label: '计算世界首领护盾最高伤害阵容…', runs: 0, total: 0 });
       const poolResp = await this.call(
         { op: 'recommend_pool', fight, rank: 5, exclude: banned, limit: 120 },
         gen,
       );
+      onProgress?.({ label: '护盾伤害排序…', runs: 0, total: 0 });
       const wb = await this.call(
         {
           op: 'wb_shield',
@@ -602,7 +609,7 @@ export class WasmPool {
       emit('生成候选池');
 
       const poolResp = await this.call(
-        { op: 'recommend_pool', fight, rank, exclude: banned, limit: Math.max(48, cfg.swapCands + 12) },
+        { op: 'recommend_pool', fight, rank, exclude: banned, limit: Math.max(72, cfg.swapCands + 24) },
         gen,
       );
       const pool = poolResp.pool || [];
@@ -842,7 +849,12 @@ export class WasmPool {
     const base = entry?.kind === 'underground' ? entry : { key: 'underground:multi', kind: 'underground', theme: 'flooded', template: { start: 150, best: 179 } };
     const fight = this.buildFightSpec(base, shinyBonuses);
     const themeList = (themes || []).filter(Boolean).slice(0, 4);
-    onProgress?.({ label: `多通道配队 · ${themeList.length} 主题`, runs: 0, total: 1 });
+    // search_under_multi is one Worker op — no mid-flight trial count (show indeterminate).
+    onProgress?.({
+      label: `多通道配队 · ${themeList.length} 主题 · ${cfg.label}`,
+      runs: 0,
+      total: 0,
+    });
     const res = await this.call(
       {
         op: 'search_under_multi',
@@ -854,7 +866,7 @@ export class WasmPool {
       },
       gen,
     );
-    onProgress?.({ label: '多通道配队完成', runs: 1, total: 1 });
+    onProgress?.({ label: '多通道配队完成', runs: 0, total: 0 });
     const plans = (res.plans || []).map((p) => ({
       theme: p.theme,
       depth: +Number(p.mean_floor || 0).toFixed(1),
@@ -888,14 +900,18 @@ export class WasmPool {
 
   /**
    * BOX auto-pair: WASM `search_box` (available / owned tracks).
-   * Progress is coarse (single worker op) but final_runs match the selected tier.
+   * Progress is indeterminate (single worker op); final_runs still match the selected tier.
    */
   async runSearchBox(entry, boxMons, { tier = 'fast', forceMaxLevel = true, shinyBonuses = null, onProgress } = {}) {
     const gen = this.gen;
     const t0 = performance.now();
     const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
     const fight = this.buildFightSpec(entry, shinyBonuses);
-    onProgress?.({ label: `盒内配对 · ${cfg.label}`, runs: 0, total: 1 });
+    onProgress?.({
+      label: `盒内配对 · ${cfg.label}（整段搜索中…）`,
+      runs: 0,
+      total: 0,
+    });
     const res = await this.call(
       {
         op: 'search_box',
@@ -907,7 +923,7 @@ export class WasmPool {
       },
       gen,
     );
-    onProgress?.({ label: '盒内配对完成', runs: 1, total: 1 });
+    onProgress?.({ label: '盒内配对完成', runs: 0, total: 0 });
 
     const mapTrack = (track) => {
       if (!track?.team?.length) return null;
@@ -966,6 +982,57 @@ export class WasmPool {
       };
     }
 
+    if (fight.kind === 'candy' && res.candy_depth) {
+      const d = res.candy_depth;
+      const team = (res.available?.team || []).map((e) => this._enrichMon(e.mon || e));
+      if (!team.length) throw new Error('盒子中没有符合糖果工厂资格的候选个体');
+      return {
+        mode: 'candy',
+        fight: entry.key,
+        title: entry.title,
+        kind: entry.kind,
+        tier: cfg.key,
+        tierLabel: cfg.label,
+        level: forceMaxLevel ? 'max' : 'real',
+        depth: +Number(d.mean_floor || 0).toFixed(1),
+        median: d.p50 || 0,
+        reach: {
+          f10: +((d.reach_10 || 0) * 100).toFixed(1),
+          f20: +((d.reach_20 || 0) * 100).toFixed(1),
+          f40: +((d.reach_40 || 0) * 100).toFixed(1),
+        },
+        n: d.runs || 0,
+        team,
+        ladder: [],
+        totalRuns: res.total_runs || 0,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
+    if (fight.kind === 'wb' && fight.phase === 'shield' && res.wb_shield) {
+      const wb = res.wb_shield;
+      const bestTeam = wb.teams?.[0]?.team || [];
+      if (!bestTeam.length) throw new Error('盒子中没有符合护盾伤害资格的候选个体');
+      return {
+        mode: 'wb-shield',
+        fight: entry.key,
+        title: entry.title,
+        kind: entry.kind,
+        tier: cfg.key,
+        tierLabel: cfg.label,
+        level: forceMaxLevel ? 'max' : 'real',
+        damage: wb.teams?.[0]?.expected || 0,
+        low: wb.teams?.[0]?.low || 0,
+        high: wb.teams?.[0]?.high || 0,
+        totalDamage: wb.total_expected || 0,
+        wbTeams: wb.teams || [],
+        team: bestTeam.map((m) => this._enrichMon(m)),
+        ladder: [],
+        totalRuns: 0,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
     const available = mapTrack(res.available);
     const owned = mapTrack(res.owned);
     const primary = available || owned;
@@ -998,12 +1065,17 @@ export class WasmPool {
     const t0 = performance.now();
     const cfg = TIER_CONFIG[tier] || TIER_CONFIG.fast;
     const fight = this.buildFightSpec(entry, shinyBonuses);
-    onProgress?.({ label: `目标四档 · ${cfg.label}`, runs: 0, total: 1 });
+    // search_target is one Worker op — no mid-flight trial count (show indeterminate).
+    onProgress?.({
+      label: `目标四档 · ${cfg.label}（整段搜索中…）`,
+      runs: 0,
+      total: 0,
+    });
     const res = await this.call(
       { op: 'search_target', fight, box_mons: boxMons, tier: cfg.key },
       gen,
     );
-    onProgress?.({ label: '目标四档完成', runs: 1, total: 1 });
+    onProgress?.({ label: '目标四档完成', runs: 0, total: 0 });
 
     const lanes = (res.lanes || []).map((lane) => {
       const stats = lane.stats || {};

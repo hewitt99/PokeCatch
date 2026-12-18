@@ -16,7 +16,7 @@ alwaysApply: false
 ## 糖果工厂契约（短索引）
 
 - 队伍键：`eventTeams.candy`；开跑：`Adventure.startTower(ignoreLock, 'candy', start)`。
-- 日属性：`CandyRun.today()` / `loadDay()`；卡片未就绪先 sync，勿对无 type 硬算。
+- 日属性：`CandyRun.today()` / `loadDay()`；优先 sync，失败或标错则手动点选；**禁止**默认 water/fire 硬算。交互标「今日×系」+ 属性 chips；日属性只定敌方，己方不限。
 - 期望深度：沙箱整跑 MC（`candy-run.js`）。找阵容：探针层粗筛再比期望层；定稿不弱于当前队。
 - 无「目标档」；勿改真存档的 `S.candy.played` / `run`（沙箱内可临时 `ignoreLock` + 清 played/run）。
 
