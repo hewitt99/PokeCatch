@@ -1,0 +1,28 @@
+---
+description: Node CLI（npm run engine / nodecli）用法、模式、场次键、快照与 BOX；代跑推演或改 scripts/engine 时必读 docs/node-cli.md
+globs: scripts/engine/**,docs/node-cli.md
+alwaysApply: false
+---
+
+# Node CLI 短索引
+
+完整手册：[docs/node-cli.md](../../docs/node-cli.md)。不确定时先 `npm run engine -- --help`。
+
+## 入口
+
+- 命令：`npm run engine -- …` → `scripts/engine/run.mjs`
+- 默认后端：`wasm-service.mjs`；对照：`--backend chromium` → `service.mjs`
+- 动作三选一：`--list` | `--inspect --box …` | `--fight <key>`
+
+## 模式（勿臆造）
+
+`manual` / `search` / `target` / `recommend` / `multi` / `xp` / `substitute`（`sub`）。
+
+- 有 `--team` 默认 manual，否则 search；`underground:multi` → multi。
+- `recommend`（wasm）可免 BOX；糖果必须 `--candy-type`（禁止默认属性）。
+- 定稿局数用 `--tier parity|fast|deep`（60/200/1000），勿用 `--runs` 改非常规值。
+- 平替 / 多通道仅离线+CLI；不改 `beats`/`score`/种子不变量。
+
+## Agent
+
+代用户跑推演：读 `docs/node-cli.md` 拼命令；个人 box/快照/结果不提交；仅改文档不升版。
