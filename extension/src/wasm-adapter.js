@@ -382,10 +382,14 @@
         }));
     } else if (fight.kind === 'candy') {
       const today = N?.CandyRun?.today?.() || {};
+      const candyType = String(fight.type || today.type || '');
+      if (!candyType) {
+        throw new Error('糖果工厂缺少日属性：请先选择或同步今日敌方属性');
+      }
       spec.weather = null;
       spec.is_night = false;
       spec.candy_day = String(fight.day || today.day || '');
-      spec.candy_type = String(fight.type || today.type || 'fire');
+      spec.candy_type = candyType;
       spec.candy_start = Math.max(1, Math.floor(+(fight.start ?? 1)));
       spec.candy_max_floor = Math.max(
         1,

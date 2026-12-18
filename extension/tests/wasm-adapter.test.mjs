@@ -191,6 +191,23 @@ test('fightToSpec maps all 9 fight kinds with live context fields', () => {
       assert.equal(spec.candy_dex_max, 649);
     }
   }
+
+  const noType = bootContext({
+    ns: {
+      ...ns,
+      CandyRun: { today: () => null },
+    },
+  });
+  assert.throws(
+    () =>
+      noType.wasmAdapter.fightToSpec({
+        kind: 'candy',
+        key: 'candy:need-type',
+        day: '2026-12-17',
+        start: 1,
+      }),
+    /缺少日属性/,
+  );
 });
 
 test('resultToUi maps searchBox, target, and recommend responses cleanly', () => {
