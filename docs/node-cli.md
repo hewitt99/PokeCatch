@@ -23,6 +23,7 @@ npm run engine -- --help
 | 练级 XP 试算 | ✅ | `--mode xp` |
 | 地下多通道互斥配队 | ✅ | `--fight underground:multi` |
 | 单槽位平替 R0–R5 | ✅ | `--mode substitute`（简写 `sub`） |
+| 存档扫可打过精英（≥25%） | ✅ | `--mode beatable --save …`（缺 BOX 时从存档 mons 生成；可选 `--box` / `--ref`） |
 | 对照原生 Playwright 沙箱 | ✅ | `--backend chromium` |
 | 真页面板 / 闪光超级石预测 | ❌ | 用 Chrome 扩展 |
 | 图形化两栏 UI | ❌ | `npm run offline` |
@@ -33,13 +34,14 @@ npm run engine -- --help
 
 ## 2. 动作三选一
 
-必须带 `--list`、`--inspect` 或 `--fight` 之一，否则打印帮助。
+必须带 `--list`、`--inspect`、`--fight`，或 `--mode beatable`（配合 `--save`）之一，否则打印帮助。
 
 | 动作 | 标志 | 行为 |
 | --- | --- | --- |
 | 列场次 | `--list` | 打印 `key` / 标题；加 `--json` 含活动 `template` |
 | 导入诊断 | `--inspect --box …` | BOX 成功/拒绝行、行号、`uid`（`box{行号}`） |
 | 推演 | `--fight <key>` | 按 `--mode` 结算；默认读 cwd 的 `box.txt` |
+| 可打过扫 | `--mode beatable --save …` | 下一档精英/联盟批量 60 局；缺 `--box` 时从存档生成盒子 |
 
 ---
 
@@ -50,8 +52,10 @@ npm run engine -- --help
 | `--box <path>` | string | BOX 文件；多数模式默认 `box.txt` |
 | `--fight <key>` | string | 场次键（见 §5） |
 | `--team <tokens>` | string | 逗号分隔队员（见 §6） |
-| `--mode <m>` | string | `manual` / `search` / `target` / `recommend` / `multi` / `xp` / `substitute`（`sub`） |
-| `--level real\|max` | string | 入算等级；默认 `max`。`recommend`/`target`/`multi` 强制满级；`xp` 默认 `real` |
+| `--mode <m>` | string | `manual` / `search` / `target` / `recommend` / `multi` / `xp` / `substitute`（`sub`） / `beatable` |
+| `--save <json>` | string | beatable：完整游戏存档 JSON（与 `--box` 双导入） |
+| `--ref` | bool | beatable：未达 25% 时附带目标·天花板培养参考 |
+| `--level real\|max` | string | 入算等级；默认 `max`。`recommend`/`target`/`multi` 强制满级；`xp` / `beatable` 默认 `real` |
 | `--tier parity\|fast\|deep` | string | wasm 档：60 / 200 / 1000 局（+ deep 搜索）。缺省：`manual`→parity，其它→fast |
 | `--backend wasm\|chromium` | string | 默认 `wasm` |
 | `--exclude <ids>` | string | 推荐禁物种 id（该 id 的普通+异色；**不**连带基种） |
@@ -84,10 +88,19 @@ npm run engine -- --help
 | `manual` | 是（xp/sub 另述） | **是** | real/max | 手选顺序试跑 → `now`；可 `--extra` |
 | `search` | 是 | 否 | real/max | 盒内推导：可用 / 已有 |
 | `target` | 是 | 否 | **max** | 假想满级四档 + 缺口 |
-| `recommend` | wasm 可免 | 否 | **max** | 全图鉴稳赢最低等阶；`--exclude` |
+| `recommend` | wasm 可免 | 否 | **max** | 全图鉴稳赢最低等阶；`--exclude`。地下/糖果走探针换人+深度 MC（勿取启发式 top 队） |
 | `multi` | 是 | 否 | **max** | 多主题互斥 3 人队，优化传说晶洞期望 |
 | `xp` | 可免（可用内联队） | 建议有 | 默认 real | 练级 XP / 步 / 胜率 |
 | `substitute` | 可选（有内联队时可免） | 建议有基准队 | real/max | 单槽 R0–R5 平替；需 `--slot` + `--with` |
+| `beatable` | 可选（缺则从存档生成） | 否 | 默认 real | 下一档精英/联盟专属队各 60 局；≥25% 可打过；可选 `--ref` 天花板 |
+
+### beatable 约束
+
+- **存档必填** `--save`；`--box` 可选。无 BOX 时从存档 `mons[]` 生成盒子（保留 uid）。
+- 下一档来自 `elite` / `eliteLeague`（及已解锁传说的 I 档）；离线假设开放并在警告中注明。
+- 专属队：`eventTeams` uid → 优先 BOX 同 uid，否则 `id+shiny(+等阶)`；缺员 / 无队跳过。
+- 定稿 60 局，种子 `1000..1059`；阈值 **25%**。`--ref` 对未达标场次跑目标·天花板。
+- 仅 `--backend wasm`。扩展面板延后。
 
 ### substitute 约束
 
@@ -185,7 +198,18 @@ Markdown 分节，核心是 `## BOX` **八列**（与离线网页同源解析 `b
 | `fast` | 200 | 搜索默认 |
 | `deep` | 1000 | 含更深搜索 |
 
-糖果 / 地下深度试跑局数随 tier 另定（非上表胜率局数）。**禁止**为好看进度而少打定稿局、缩小候选或提前停搜（准确率不变量）。
+糖果 / 地下深度试跑局数随 tier 另定（非上表胜率局数）。地下 `under_max_floor` 必须对齐 `CONFIG.UNDERGROUND.FLOORS`（默认 **1000**），禁止再写死 300。
+
+**地下深度准确率门槛（v2.2.22+）**：与真页 `Underground.simulate` **逐种子楼层 0 差**（同 `runId=pcwr|under|<seed>`、同 `trainer_key`、同 `under_dex_max` / 图鉴进度、同 `casino_ok`）。进度存档有道馆徽章时赌场 `_t()` 为真，训练家胜利多耗 1 次 `la()`——WASM 必须传 `casino_ok: true`（扩展 `wasm-adapter` 按徽章自动算；离线默认 true）。高层对拍：
+
+```bash
+node scripts/wasm/under-high-parity.mjs --theme galleries --start 150 --seeds 16
+node scripts/wasm/under-high-parity.mjs --theme flooded --start 150 --seeds 12
+```
+
+**禁止**为好看进度而少打定稿局、缩小候选或提前停搜（准确率不变量）。
+
+截图「奖励 x1.1 / x1.3」对应 `START_BONUS`：出发 **75→1.1**、**150→1.3**（不是战斗强度）。
 
 ---
 
@@ -220,6 +244,10 @@ npm run engine -- --fight zone:150 --mode recommend --tier deep
 # 地下多通道
 npm run engine -- --fight underground:multi --themes flooded,volcanic,crystal,dark --mode multi --tier parity --box box.txt --json
 
+# 可打过精英（存档即可；可选正式 BOX / 培养参考）
+npm run engine -- --mode beatable --save save.json
+npm run engine -- --mode beatable --save save.json --box box.txt --ref --json --out /tmp/pokecatch-beatable.json
+
 # 周二传说 + 快照
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
 
@@ -253,6 +281,8 @@ npm run engine -- --fight zone:150 --team 12,156,179 --backend chromium --json
 | `scripts/engine/state.mjs` | 形态/编号映射（chromium 导入） |
 | `scripts/engine/scenarios.mjs` | 场次目录与快照校验辅助 |
 | `scripts/engine/substitute.mjs` | 平替校验与 R0–R5 汇总 |
+| `scripts/engine/save.mjs` | 完整存档 JSON 解析（elite / eliteLeague / eventTeams） |
+| `scripts/engine/beatable.mjs` | 下一档目录、BOX 对齐、可打过阈值 |
 | `scripts/engine/runtime.mjs` | Playwright 断网启动 `dist/` |
 | `scripts/engine/adapter.mjs` | 快照适配 |
 | `scripts/engine/server.mjs` | `npm run offline` 静态服务 |

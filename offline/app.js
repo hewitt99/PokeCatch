@@ -15,15 +15,21 @@ import {
   buildQuickCandidates,
   findOwnedRank,
 } from '/js/substitute.mjs';
+import { parseSaveDocument, boxDocFromSave } from '/js/save.mjs';
+import {
+  BEATABLE_PCT,
+  BEATABLE_RUNS,
+  prepareBeatableScan,
+} from '/js/beatable.mjs';
 
 const HISTORY_KEY = 'pokecatch.offline.wasm.history.v1';
 const BOX_KEY = 'pokecatch.offline.box.v1';
+const SAVE_KEY = 'pokecatch.offline.save.v1';
 const MAX_HISTORY = 20;
 const TARGET_PCT = 0.9;
 
 const KIND_LABELS = {
-  all: '全部玩法',
-  zone: '普通传说（含沿途野生）',
+  beatable: '当前存档可打过的精英（传说 / 联盟）',
   elite: '精英传说（I–V / 异色）',
   gym: '剧情联盟',
   league: '精英联盟',
@@ -36,8 +42,7 @@ const KIND_LABELS = {
 };
 
 const KIND_PILL_LABELS = {
-  all: '全部玩法',
-  zone: '普通传说',
+  beatable: '存档可打过精英',
   elite: '精英传说 I–V',
   gym: '剧情联盟',
   league: '精英联盟',
@@ -49,11 +54,15 @@ const KIND_PILL_LABELS = {
   underground: '地下通道',
 };
 
+/** Kind chips that are not fight-catalog filters (own left-column UI). */
+const META_KINDS = new Set(['beatable']);
+
 const MODE_LABELS = {
   recommend: '全图鉴推荐',
   search: '盒内配对',
   multi: '多通道配队',
   target: '提升目标',
+  beatable: '可打过扫',
   underground: '地下通道',
   'underground-multi': '多通道配队',
   candy: '糖果工厂',
@@ -147,7 +156,7 @@ const state = {
   pool: new WasmPool(),
   fights: [],
   filteredFights: [],
-  selectedKind: 'all',
+  selectedKind: 'elite',
   selectedFightKey: null,
   /** @type {Set<string>} underground theme keys for multi-plan */
   selectedThemes: new Set(UNDER_THEME_KEYS.slice(0, 4)),
@@ -161,7 +170,16 @@ const state = {
   boxText: '',
   boxDoc: null,
   boxName: '',
+  /** 'file' | 'save' | '' — save-derived BOX is replaced when user imports ## BOX */
+  boxSource: '',
   pendingDoc: null,
+  saveRaw: null,
+  saveDoc: null,
+  saveName: '',
+  pendingSave: null,
+  beatablePrepared: null,
+  beatableWantRef: false,
+  beatableFilter: 'ready',
   sub: null,
   history: [],
   running: false,
@@ -282,11 +300,27 @@ function renderKinds() {
   for (const f of state.fights) {
     counts.set(f.kind, (counts.get(f.kind) || 0) + 1);
   }
-  const order = ['all', 'zone', 'elite', 'gym', 'league', 'legmega', 'mega', 'wb', 'raid', 'candy', 'underground'];
+  const order = [
+    'beatable',
+    'elite',
+    'league',
+    'gym',
+    'legmega',
+    'mega',
+    'wb',
+    'raid',
+    'candy',
+    'underground',
+  ];
   const wrap = $('kindChips');
   wrap.innerHTML = '';
+  // If persisted/default kind vanished from catalog, fall back to first visible chip.
+  const visible = order.filter((k) => META_KINDS.has(k) || counts.has(k));
+  if (visible.length && !visible.includes(state.selectedKind)) {
+    state.selectedKind = visible[0];
+  }
   for (const k of order) {
-    if (k !== 'all' && !counts.has(k)) continue;
+    if (!META_KINDS.has(k) && !counts.has(k)) continue;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'chip';
@@ -294,11 +328,16 @@ function renderKinds() {
     btn.setAttribute('aria-pressed', String(k === state.selectedKind));
     btn.textContent = KIND_PILL_LABELS[k] || KIND_LABELS[k] || k;
     const full = KIND_LABELS[k] || k;
-    btn.title = k === 'all' ? `${full} · 共 ${state.fights.length} 场` : `${full} · ${counts.get(k)} 场`;
+    btn.title = META_KINDS.has(k)
+      ? full
+      : `${full} · ${counts.get(k)} 场`;
     btn.addEventListener('click', () => {
       state.selectedKind = k;
+      if (k === 'beatable') state.mode = 'beatable';
       renderKinds();
       renderFightOptions();
+      renderUnderPanel();
+      renderCandyPanel();
       renderMode();
     });
     wrap.appendChild(btn);
@@ -306,10 +345,7 @@ function renderKinds() {
 }
 
 function renderCandyPanel() {
-  const f = currentFight();
-  const show =
-    state.selectedKind === 'candy' ||
-    (state.selectedKind === 'all' && f?.kind === 'candy');
+  const show = state.selectedKind === 'candy';
   const panel = $('candyPanel');
   if (!panel) return;
   panel.hidden = !show;
@@ -341,9 +377,12 @@ function renderCandyPanel() {
 
 function renderUnderPanel() {
   const under = state.selectedKind === 'underground';
+  const beatable = state.mode === 'beatable';
   $('underPanel').hidden = !under || state.mode !== 'multi';
-  if (under && state.mode === 'multi') $('fightPickBlock').hidden = true;
-  else if ($('fightPickBlock')) $('fightPickBlock').hidden = false;
+  // multi / beatable own the left column — do not re-show the fight picker.
+  if ($('fightPickBlock')) {
+    $('fightPickBlock').hidden = state.mode === 'multi' || beatable || (under && state.mode === 'multi');
+  }
   renderCandyPanel();
   if (!under || state.mode !== 'multi') return;
   const wrap = $('themeChips');
@@ -379,7 +418,8 @@ function renderFightOptions() {
   state.filteredFights = state.fights
     .map(localizeFight)
     .filter((f) => {
-      if (state.selectedKind !== 'all' && f.kind !== state.selectedKind) return false;
+      if (META_KINDS.has(state.selectedKind)) return false;
+      if (f.kind !== state.selectedKind) return false;
       if (!q) return true;
       const hay = `${f.title || ''} ${f.subtitle || ''} ${f.key || ''} ${f.reg || ''} ${f.theme || ''}`.toLowerCase();
       return hay.includes(q);
@@ -439,22 +479,26 @@ function fightPhase(fight) {
 }
 
 /**
- * Converge mode chips by kind filter (+ selected fight when kind=all / wb).
- * underground → depth + box + multi; candy / wb-shield → no target; win-rate kinds → full set.
+ * Mode chips by playstyle kind. Only expose switches that change real semantics.
+ * beatable is its own kind (save scan) — not a sub-mode of elite/league.
  */
 function modesForKind(kind, fight = null) {
-  const f = fight || (kind === 'all' || kind === 'wb' ? currentFight() : null);
-  const effective = kind === 'all' ? f?.kind || null : kind;
+  const f = fight || (kind === 'wb' ? currentFight() : null);
 
+  if (kind === 'beatable') return ['beatable'];
   if (kind === 'underground') return ['recommend', 'search', 'multi'];
-  if (effective === 'underground') return ['recommend', 'search'];
-  if (effective === 'candy') return ['recommend', 'search'];
-  if (effective === 'wb') {
+  if (kind === 'candy') return ['recommend', 'search'];
+  if (kind === 'wb') {
     return fightPhase(f) === 'shield'
       ? ['recommend', 'search']
       : ['recommend', 'search', 'target'];
   }
+  // elite / league / gym / legmega / mega / raid — win-rate trilogy
   return ['recommend', 'search', 'target'];
+}
+
+function hasSave() {
+  return !!state.saveDoc;
 }
 
 function ensureAllowedMode(allowed) {
@@ -468,7 +512,7 @@ function ensureAllowedMode(allowed) {
 }
 
 function modeButtonCopy(mode, kind, fight) {
-  const effective = kind === 'all' ? fight?.kind || kind : kind;
+  const effective = kind;
   const phase = fightPhase(fight);
   if (mode === 'recommend') {
     if (effective === 'underground') return ['全图鉴深度', '假想满级 · 3 人队期望层'];
@@ -484,12 +528,17 @@ function modeButtonCopy(mode, kind, fight) {
   }
   if (mode === 'multi') return ['多通道配队', '互斥 3 人队 · 晶洞期望'];
   if (mode === 'target') return ['提升目标', '升阶 / Mega / 缺口'];
+  if (mode === 'beatable') return ['可打过扫', '下一档精英 · ≥25%'];
   return [MODE_LABELS[mode] || mode, ''];
 }
 
 function modeHintText(mode, kind, fight) {
-  const effective = kind === 'all' ? fight?.kind || kind : kind;
+  const effective = kind;
   const phase = fightPhase(fight);
+  if (mode === 'beatable' || kind === 'beatable') {
+    const src = state.boxSource === 'save' ? '盒子来自存档 mons' : state.boxSource === 'file' ? '盒子来自 BOX 文件' : '将从存档生成盒子';
+    return `按当前存档扫下一档精英传说 / 精英联盟专属队；${src}。结果在右侧按可打过 / 未达标查看。`;
+  }
   if (mode === 'multi') {
     return '多通道配队：按勾选主题拆出互斥 3 人队，优先传说晶洞期望合计；离线未核实当日已用/外出。需先导入 BOX。';
   }
@@ -528,13 +577,19 @@ function modeHintText(mode, kind, fight) {
 
 function renderMode() {
   const f = currentFight();
+  if (state.selectedKind === 'beatable') state.mode = 'beatable';
   const allowed = modesForKind(state.selectedKind, f);
   ensureAllowedMode(allowed);
+
+  const modeSeg = document.querySelector('#config .segments[aria-labelledby="modeLabel"]');
+  const showModeSwitch = allowed.length > 1;
+  if ($('modeLabel')) $('modeLabel').hidden = !showModeSwitch;
+  if (modeSeg) modeSeg.hidden = !showModeSwitch;
 
   for (const btn of document.querySelectorAll('[data-mode]')) {
     const mode = btn.dataset.mode;
     const on = allowed.includes(mode);
-    btn.hidden = !on;
+    btn.hidden = !on || !showModeSwitch;
     btn.setAttribute('aria-pressed', String(on && mode === state.mode));
     if (on) {
       const [title, sub] = modeButtonCopy(mode, state.selectedKind, f);
@@ -545,10 +600,22 @@ function renderMode() {
     }
   }
 
-  const needsBox = state.mode === 'search' || state.mode === 'target' || state.mode === 'multi';
-  $('modeHint').textContent = modeHintText(state.mode, state.selectedKind, f);
-  if (needsBox && !hasBox()) {
-    $('modeHint').textContent += ' （尚未导入盒子，请先点「导入 BOX」。）';
+  const needsBox =
+    state.mode === 'search' ||
+    state.mode === 'target' ||
+    state.mode === 'multi' ||
+    state.mode === 'beatable';
+  if (state.mode === 'beatable') {
+    if (!hasSave()) {
+      $('modeHint').textContent = '导入存档即可开扫（自动从 mons 生成盒子）；也可再导入正式 BOX 覆盖。';
+    } else {
+      $('modeHint').textContent = modeHintText(state.mode, state.selectedKind, f);
+    }
+  } else {
+    $('modeHint').textContent = modeHintText(state.mode, state.selectedKind, f);
+    if (needsBox && !hasBox()) {
+      $('modeHint').textContent += ' （尚未导入盒子，请先点「导入 BOX」。）';
+    }
   }
   $('levelRow').hidden = state.mode !== 'search';
   $('banPanel').hidden = state.mode !== 'recommend';
@@ -563,7 +630,24 @@ function renderMode() {
       ? '全图鉴深度：点「禁用」按变体精确禁用后「按禁用重推」（异色/普通分禁；深度场次无平替试算）。'
       : '全图鉴推荐：点「禁用」按变体精确禁用后「按禁用重推」；点卡片或「换非异色」可把异色换成普通种再试算（不连带禁普通种）。';
   }
-  $('fightPickBlock').hidden = state.mode === 'multi';
+  const beatable = state.mode === 'beatable' || state.selectedKind === 'beatable';
+  $('fightPickBlock').hidden = state.mode === 'multi' || beatable;
+  const spotlight = document.querySelector('.spotlight');
+  if (spotlight) spotlight.hidden = beatable || state.mode === 'multi';
+  const beatablePanel = $('beatablePanel');
+  if (beatablePanel) {
+    beatablePanel.hidden = !beatable;
+    if (beatable) refreshBeatableCatalog();
+  }
+  // Hide depth tier chips in beatable (fixed 60-run parity).
+  for (const btn of document.querySelectorAll('[data-tier]')) {
+    const seg = btn.closest('.segments');
+    if (seg && seg.getAttribute('aria-labelledby') !== 'modeLabel') {
+      seg.hidden = beatable;
+    }
+  }
+  if ($('tierLabel')) $('tierLabel').hidden = beatable;
+  if ($('tierHint')) $('tierHint').hidden = beatable;
   renderUnderPanel();
   updateRunEnabled();
   renderSummary();
@@ -592,34 +676,214 @@ function renderBox() {
   const bar = document.querySelector('.box-bar');
   if (!hasBox()) {
     count.textContent = '未导入';
-    if (bar) bar.title = '导入 ## BOX 八列表；盒内配对 / 多通道 / 目标需要盒子';
+    if (bar) bar.title = '导入存档可自动生成盒子；也可导入正式 ## BOX';
     clear.hidden = true;
+  } else {
+    const doc = state.boxDoc;
+    const rejected = doc.errors?.length || 0;
+    const tag = state.boxSource === 'save' ? '存档盒' : '盒';
+    count.textContent = `${tag} ${doc.rows.length}` + (rejected ? ` · ${rejected} 拒` : '');
+    const tipParts = [
+      state.boxName ? `来源 ${state.boxName}` : '',
+      ...(doc.warnings || []).slice(0, 2),
+    ].filter(Boolean);
+    if (bar) bar.title = tipParts.join(' · ') || `已导入 ${doc.rows.length} 只`;
+    clear.hidden = false;
+  }
+  renderSave();
+}
+
+function renderSave() {
+  const count = $('saveCount');
+  const clear = $('clearSave');
+  if (!count) return;
+  if (!hasSave()) {
+    count.textContent = '未导存档';
+    if (clear) clear.hidden = true;
     return;
   }
-  const doc = state.boxDoc;
-  const rejected = doc.errors?.length || 0;
-  count.textContent = `盒 ${doc.rows.length}` + (rejected ? ` · ${rejected} 拒` : '');
-  const tipParts = [
-    state.boxName ? `来源 ${state.boxName}` : '',
-    ...(doc.warnings || []).slice(0, 2),
-  ].filter(Boolean);
-  if (bar) bar.title = tipParts.join(' · ') || `已导入 ${doc.rows.length} 只`;
-  clear.hidden = false;
+  const r = state.saveDoc.report;
+  count.textContent = `档 ${r.eliteProgress}传/${r.leagueProgress}盟`;
+  if (clear) clear.hidden = false;
+}
+
+function beatableStatusLabel(status) {
+  if (status === 'ready') return '可扫';
+  if (status === 'empty') return '无队';
+  return '缺员';
+}
+
+function beatableStatusClass(status) {
+  if (status === 'ready') return 'ok';
+  if (status === 'empty') return 'mute';
+  return 'warn';
+}
+
+function renderBeatableReadyStrip() {
+  const el = $('beatableReady');
+  if (!el) return;
+  const saveOk = hasSave();
+  const boxOk = hasBox();
+  const saveMeta = saveOk
+    ? `${state.saveDoc.report.eliteProgress} 传 / ${state.saveDoc.report.leagueProgress} 盟`
+    : '未导入';
+  const boxMeta = boxOk
+    ? `${state.boxDoc.rows.length} 只${state.boxSource === 'save' ? ' · 存档生成' : ''}`
+    : '未导入';
+  el.innerHTML = `
+    <div class="ready-item ${saveOk ? 'ok' : 'bad'}">
+      <span class="ready-dot" aria-hidden="true"></span>
+      <div>
+        <strong>存档</strong>
+        <span class="meta">${esc(saveMeta)}</span>
+      </div>
+      ${saveOk ? '' : '<button type="button" class="text" id="beatableNeedSave">去导入</button>'}
+    </div>
+    <div class="ready-item ${boxOk ? 'ok' : 'bad'}">
+      <span class="ready-dot" aria-hidden="true"></span>
+      <div>
+        <strong>盒子</strong>
+        <span class="meta">${esc(boxMeta)}</span>
+      </div>
+      ${
+        boxOk
+          ? `<button type="button" class="text" id="beatableNeedBox">${
+              state.boxSource === 'save' ? '换正式 BOX' : '换 BOX'
+            }</button>`
+          : '<button type="button" class="text" id="beatableNeedBox">导入 BOX</button>'
+      }
+    </div>`;
+  $('beatableNeedSave')?.addEventListener('click', () => $('importSave')?.click());
+  $('beatableNeedBox')?.addEventListener('click', () => $('importBox')?.click());
+}
+
+function renderBeatableCatalogList() {
+  const wrap = $('beatableCatalog');
+  const filters = $('beatableFilters');
+  const stats = $('beatableStats');
+  const prepared = state.beatablePrepared;
+  if (!wrap || !prepared) return;
+
+  const filter = state.beatableFilter || 'ready';
+  for (const btn of filters?.querySelectorAll('[data-bf]') || []) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.bf === filter));
+  }
+
+  const counts = {
+    ready: prepared.scannable.length,
+    empty: prepared.catalog.filter((r) => r.teamStatus === 'empty').length,
+    gap: prepared.catalog.filter((r) => r.teamStatus === 'partial' || r.teamStatus === 'missing').length,
+    all: prepared.catalog.length,
+  };
+  if (stats) {
+    stats.hidden = false;
+    stats.innerHTML = `
+      <span><b>${counts.all}</b> 下一档</span>
+      <span class="ok"><b>${counts.ready}</b> 可扫</span>
+      <span class="warn"><b>${counts.gap}</b> 缺员</span>
+      <span class="mute"><b>${counts.empty}</b> 无队</span>
+      <span class="meta">≥${(BEATABLE_PCT * 100).toFixed(0)}% · ${BEATABLE_RUNS} 局</span>`;
+  }
+  if (filters) filters.hidden = false;
+
+  const rows = prepared.catalog.filter((r) => {
+    if (filter === 'all') return true;
+    if (filter === 'ready') return r.teamStatus === 'ready';
+    if (filter === 'empty') return r.teamStatus === 'empty';
+    return r.teamStatus === 'partial' || r.teamStatus === 'missing';
+  });
+
+  wrap.hidden = false;
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="m-list-empty">此筛选下没有场次</div>`;
+    return;
+  }
+  wrap.innerHTML = rows
+    .map((r) => {
+      const st = beatableStatusLabel(r.teamStatus);
+      const cls = beatableStatusClass(r.teamStatus);
+      const support =
+        r.teamStatus === 'ready'
+          ? r.teamSummary || ''
+          : (r.gaps || []).slice(0, 1).join('') || r.teamSummary || '';
+      return `
+        <div class="m-row">
+          <div class="m-main">
+            <span class="m-title">${esc(r.title)}</span>
+            ${support ? `<span class="m-support">${esc(support)}</span>` : ''}
+          </div>
+          <span class="m-trail ${cls}">${esc(st)}</span>
+        </div>`;
+    })
+    .join('');
+}
+
+function refreshBeatableCatalog() {
+  const wrap = $('beatableCatalog');
+  const hint = $('beatableHint');
+  const filters = $('beatableFilters');
+  const stats = $('beatableStats');
+  if (!wrap) return;
+  renderBeatableReadyStrip();
+  if (!hasSave()) {
+    state.beatablePrepared = null;
+    wrap.hidden = true;
+    if (filters) filters.hidden = true;
+    if (stats) stats.hidden = true;
+    if (hint) hint.textContent = '导入存档后自动生成盒子并列出下一档。';
+    return;
+  }
+  try {
+    const gd = state.pool.gameData;
+    if (!gd._fightByKey) {
+      gd._fightByKey = new Map((gd.fights || []).map((f) => [f.key, f]));
+    }
+    // Ensure a BOX exists — prefer explicit import, else synthesize from save.
+    if (!hasBox()) applyBoxFromSave(state.saveDoc, state.saveName);
+    state.beatablePrepared = prepareBeatableScan({
+      save: state.saveRaw,
+      boxDoc: state.boxDoc,
+      gameData: gd,
+      levelMode: 'real',
+    });
+    renderBeatableCatalogList();
+    if (hint) {
+      hint.textContent =
+        state.boxSource === 'save'
+          ? '盒子由存档生成（uid 对齐专属队）· 离线假设开放 · 可再导入正式 BOX 覆盖'
+          : '离线假设下一档开放 · 专属队对齐 BOX · 点「开始模拟」扫可扫场次';
+    }
+  } catch (err) {
+    state.beatablePrepared = null;
+    wrap.hidden = false;
+    wrap.innerHTML = `<div class="notice">${esc(err.message || String(err))}</div>`;
+    if (filters) filters.hidden = true;
+    if (stats) stats.hidden = true;
+  }
 }
 
 function updateRunEnabled() {
   const f = currentFight();
-  const needsBox = state.mode === 'search' || state.mode === 'target' || state.mode === 'multi';
+  const needsBox =
+    state.mode === 'search' || state.mode === 'target' || state.mode === 'multi';
   const multiOk = state.mode !== 'multi' || state.selectedThemes.size >= 1;
-  const fightOk = state.mode === 'multi' ? state.selectedKind === 'underground' : !!f;
+  const fightOk =
+    state.mode === 'beatable'
+      ? hasSave()
+      : state.mode === 'multi'
+        ? state.selectedKind === 'underground'
+        : !!f;
   const candyOk = !(f?.kind === 'candy' && !effectiveCandyType());
+  // Beatable enables as soon as save is present; catalog refresh synthesizes BOX.
+  const beatableOk = state.mode !== 'beatable' || hasSave();
   $('run').disabled =
     state.running ||
     !state.pool.ready ||
     !fightOk ||
     (needsBox && !hasBox()) ||
     !multiOk ||
-    !candyOk;
+    !candyOk ||
+    !beatableOk;
 }
 
 function monLabel(id, shiny) {
@@ -658,6 +922,12 @@ function renderSummary() {
   if (state.mode === 'multi') {
     const themes = [...state.selectedThemes].map(underThemeZh).join(' · ');
     $('summary').innerHTML = `<strong>多通道配队</strong> · ${esc(themes)} · ${esc(tierCfg.label)}${esc(boxText)}`;
+    return;
+  }
+  if (state.mode === 'beatable') {
+    const n = state.beatablePrepared?.scannable?.length ?? 0;
+    const saveText = hasSave() ? ` · 档 ${state.saveDoc.report.eliteProgress}传` : ' · 缺存档';
+    $('summary').innerHTML = `<strong>可打过扫</strong> · 可扫 ${n} 场 · ≥${(BEATABLE_PCT * 100).toFixed(0)}% · ${BEATABLE_RUNS} 局${esc(saveText)}${esc(boxText)}`;
     return;
   }
   $('summary').innerHTML = f
@@ -838,6 +1108,52 @@ function renderHistory() {
           <div class="hero-sub">离线未核实当日已用 / 外出，回游戏前请自行排除。</div>
           ${plans || '<div class="hero-sub">没有可组的计划队</div>'}
           ${skipped}`;
+      } else if (rec.mode === 'beatable') {
+        const rowHtml = (r, kind) => {
+          const pctCls = kind === 'ok' ? 'ok' : Number(r.pct) > 0 ? 'warn' : 'mute';
+          const ref = r.targetRef
+            ? `<span class="m-support">培养参考 ${esc(r.targetRef.label || '天花板')} ${r.targetRef.pct}%${
+                r.targetRef.gaps?.length ? ` · ${esc(r.targetRef.gaps.slice(0, 2).join('；'))}` : ''
+              }</span>`
+            : '';
+          const gap =
+            kind === 'skip'
+              ? `<span class="m-support">${esc((r.gaps || []).slice(0, 1).join('') || beatableStatusLabel(r.teamStatus))}</span>`
+              : ref;
+          return `
+            <div class="m-row">
+              <div class="m-main">
+                <span class="m-title">${esc(r.title)}</span>
+                ${gap}
+              </div>
+              <span class="m-trail ${pctCls}">${
+                kind === 'skip'
+                  ? esc(beatableStatusLabel(r.teamStatus))
+                  : `${r.pct}% <small>${r.wins}/${r.n}</small>`
+              }</span>
+            </div>`;
+        };
+        const okList = (rec.beatable || []).map((r) => rowHtml(r, 'ok')).join('');
+        const belowList = (rec.below || []).map((r) => rowHtml(r, 'below')).join('');
+        const skipList = (rec.skipped || []).map((r) => rowHtml(r, 'skip')).join('');
+        body = `
+          <div class="hero-row">
+            <div class="big-rate">${rec.beatable?.length || 0} <small>可打过</small></div>
+            <div class="hero-sub">扫 ${rec.results?.length || 0} · 未达标 ${rec.below?.length || 0} · 跳过 ${rec.skipped?.length || 0} · ≥${((rec.threshold || BEATABLE_PCT) * 100).toFixed(0)}%</div>
+          </div>
+          <div class="m-list result-list">
+            ${okList || '<div class="m-list-empty">本轮没有 ≥ 阈值的场次</div>'}
+          </div>
+          ${
+            belowList
+              ? `<details class="m-fold"${(rec.beatable || []).length ? '' : ' open'}><summary>未达标 <span class="meta">${rec.below.length}</span></summary><div class="m-list result-list">${belowList}</div></details>`
+              : ''
+          }
+          ${
+            skipList
+              ? `<details class="m-fold"><summary>跳过 <span class="meta">${rec.skipped.length}</span></summary><div class="m-list result-list">${skipList}</div></details>`
+              : ''
+          }`;
       } else if (rec.mode === 'search') {
         const subOk = isSubstituteSupported({ kind: rec.kind, key: rec.fight, phase: rec.phase });
         body = `
@@ -897,8 +1213,22 @@ function renderHistory() {
               )}</div>
               <div class="card-tags">
                 ${modeBadge}
-                <span class="badge">${esc(rec.tierLabel || rec.tier)}</span>
-                ${elapsed ? `<span class="meta">${esc(elapsed)} · ${rec.totalRuns || 0} 局</span>` : ''}
+                ${
+                  rec.mode === 'beatable'
+                    ? `<span class="badge">≥${((rec.threshold || BEATABLE_PCT) * 100).toFixed(0)}%</span>`
+                    : rec.tierLabel || rec.tier
+                      ? `<span class="badge">${esc(rec.tierLabel || rec.tier)}</span>`
+                      : ''
+                }
+                ${
+                  elapsed
+                    ? `<span class="meta">${esc(elapsed)}${
+                        rec.mode === 'beatable'
+                          ? ` · 扫 ${rec.results?.length || 0} · ${rec.totalRuns || 0} 局`
+                          : ` · ${rec.totalRuns || 0} 局`
+                      }</span>`
+                    : ''
+                }
               </div>
             </div>
             <span class="meta">${esc(fmtTime(rec.at))}</span>
@@ -923,6 +1253,8 @@ function setRunningUI(running, label = '') {
   $('kindConfig').disabled = running || !state.pool.ready;
   $('importBox').disabled = running || !state.pool.ready;
   $('clearBox').disabled = running || !state.pool.ready;
+  if ($('importSave')) $('importSave').disabled = running || !state.pool.ready;
+  if ($('clearSave')) $('clearSave').disabled = running || !state.pool.ready;
   $('runningBanner').hidden = !running;
   if (label) $('runningText').textContent = label;
   $('bar').hidden = !running;
@@ -936,7 +1268,8 @@ async function runSimulation(overrideFightKey = null, overrideMode = null) {
   if (overrideFightKey) {
     const exists = state.fights.find((f) => f.key === overrideFightKey);
     if (exists) {
-      state.selectedKind = exists.kind === 'underground' ? 'underground' : 'all';
+      state.selectedKind =
+        exists.kind === 'zone' ? 'elite' : exists.kind || 'elite';
       $('fightFilter').value = '';
       state.selectedFightKey = overrideFightKey;
       renderKinds();
@@ -946,15 +1279,32 @@ async function runSimulation(overrideFightKey = null, overrideMode = null) {
   }
   if (overrideMode && MODE_LABELS[overrideMode]) {
     state.mode = overrideMode === 'underground-multi' ? 'multi' : overrideMode;
+    if (state.mode === 'beatable') state.selectedKind = 'beatable';
+    else if (state.mode === 'multi') state.selectedKind = 'underground';
+    renderKinds();
     renderMode();
   }
   const multi = state.mode === 'multi';
+  const beatable = state.mode === 'beatable';
   const f = multi
     ? state.fights.find((x) => x.kind === 'underground') || currentFight()
-    : currentFight();
-  if (!multi && !f) return;
+    : beatable
+      ? { key: 'beatable:next-tier', title: '可打过的精英传说 / 精英联盟', kind: 'beatable' }
+      : currentFight();
+  if (!multi && !beatable && !f) return;
   if ((state.mode === 'search' || state.mode === 'target' || multi) && !hasBox()) {
     $('runError').textContent = '请先导入 BOX 后再运行盒内配对、多通道配队或提升目标';
+    $('runError').hidden = false;
+    return;
+  }
+  if (beatable && !hasSave()) {
+    $('runError').textContent = '可打过扫需要导入完整存档 JSON';
+    $('runError').hidden = false;
+    return;
+  }
+  if (beatable) refreshBeatableCatalog();
+  if (beatable && !state.beatablePrepared?.scannable?.length) {
+    $('runError').textContent = '没有可扫场次（专属队缺员或无队，或存档无下一档）';
     $('runError').hidden = false;
     return;
   }
@@ -1000,7 +1350,26 @@ async function runSimulation(overrideFightKey = null, overrideMode = null) {
   try {
     let result;
     const shinyBonuses = boxShinyBonuses();
-    if (multi) {
+    if (beatable) {
+      const prepared = state.beatablePrepared;
+      result = await state.pool.runBeatableScan(prepared.scannable, {
+        shinyBonuses,
+        wantRef: !!state.beatableWantRef,
+        boxMons: rowsToPoolEntries(state.boxDoc.rows, {
+          maxLevel: true,
+          maxLv: state.pool.gameData?.config?.MAX_LEVEL || 100,
+        }),
+        threshold: BEATABLE_PCT,
+        onProgress,
+      });
+      result = {
+        ...result,
+        importReport: prepared.importReport,
+        catalog: prepared.catalog,
+        skipped: prepared.skipped,
+        warnings: prepared.warnings,
+      };
+    } else if (multi) {
       result = await state.pool.runUnderMulti(f, boxPoolEntries(), {
         themes: [...state.selectedThemes],
         tier: state.tier,
@@ -1128,11 +1497,27 @@ function previewBoxText(text, name = '') {
   $('boxConfirm').disabled = doc.rows.length === 0;
 }
 
+function applyBoxFromSave(saveDoc, saveName = '') {
+  if (!saveDoc || !state.pool.gameData) return null;
+  const doc = boxDocFromSave(saveDoc, state.pool.gameData);
+  if (!doc.rows.length) return null;
+  state.boxDoc = doc;
+  state.boxText = '';
+  state.boxName = `存档生成${saveName ? ` · ${saveName}` : ''}`;
+  state.boxSource = 'save';
+  // Don't persist synthetic BOX as markdown; re-derive from cached save on reload.
+  try {
+    localStorage.removeItem(BOX_KEY);
+  } catch {}
+  return doc;
+}
+
 function confirmBoxImport() {
   if (!state.pendingDoc?.doc?.rows?.length) return;
   state.boxDoc = state.pendingDoc.doc;
   state.boxText = state.pendingDoc.text;
   state.boxName = state.pendingDoc.name || '粘贴导入';
+  state.boxSource = 'file';
   state.pendingDoc = null;
   saveBox();
   renderBox();
@@ -1145,12 +1530,133 @@ function clearBox() {
   state.boxDoc = null;
   state.boxText = '';
   state.boxName = '';
+  state.boxSource = '';
+  state.beatablePrepared = null;
   saveBox();
-  if (state.mode !== 'recommend') {
+  // If save is present, immediately re-derive so beatable stays usable.
+  if (hasSave()) applyBoxFromSave(state.saveDoc, state.saveName);
+  if (state.mode !== 'recommend' && state.mode !== 'beatable') {
     state.mode = 'recommend';
   }
   renderBox();
   renderMode();
+}
+
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (err) {
+    showStorageError(`无法读取本地存档缓存：${err.message}`);
+    return null;
+  }
+}
+
+function persistSave() {
+  try {
+    if (!state.saveRaw) {
+      localStorage.removeItem(SAVE_KEY);
+      return;
+    }
+    localStorage.setItem(
+      SAVE_KEY,
+      JSON.stringify({ name: state.saveName || '', save: state.saveRaw }),
+    );
+  } catch (err) {
+    showStorageError(`无法写入本地存档缓存：${err.message}`);
+  }
+}
+
+function previewSaveText(text, name = '') {
+  const status = $('saveImportStatus');
+  const preview = $('savePreview');
+  const confirm = $('saveConfirm');
+  try {
+    const raw = JSON.parse(text);
+    const doc = parseSaveDocument(raw);
+    state.pendingSave = { raw, doc, name };
+    preview.hidden = false;
+    const willBox = state.pool.gameData ? boxDocFromSave(doc, state.pool.gameData) : null;
+    preview.innerHTML = `
+      <div class="preview-counts">
+        <span>mons ${doc.report.mons}</span>
+        <span>精英进度 ${doc.report.eliteProgress}</span>
+        <span>联盟进度 ${doc.report.leagueProgress}</span>
+        <span>专属队场次 ${doc.report.eventTeamFights}</span>
+        ${willBox ? `<span>将生成盒子 ${willBox.rows.length}</span>` : ''}
+      </div>
+      ${
+        doc.report.warnings.length
+          ? `<details class="import-notes"><summary>警告 ${doc.report.warnings.length}</summary><pre>${esc(doc.report.warnings.join('\n'))}</pre></details>`
+          : ''
+      }`;
+    status.textContent = willBox?.rows?.length
+      ? '确认后写入存档，并用 mons[] 自动生成盒子（可再用正式 BOX 覆盖）。'
+      : '确认后写入存档进度。';
+    confirm.disabled = false;
+  } catch (err) {
+    state.pendingSave = null;
+    preview.hidden = false;
+    preview.innerHTML = `<p class="notice">${esc(err.message || String(err))}</p>`;
+    status.textContent = '存档无法使用';
+    confirm.disabled = true;
+  }
+}
+
+function confirmSaveImport() {
+  if (!state.pendingSave) return;
+  state.saveRaw = state.pendingSave.raw;
+  state.saveDoc = state.pendingSave.doc;
+  state.saveName = state.pendingSave.name || '粘贴导入';
+  state.pendingSave = null;
+  persistSave();
+  // Prefer save-derived BOX unless user already has a formal BOX file loaded.
+  if (state.boxSource !== 'file' || !hasBox()) {
+    applyBoxFromSave(state.saveDoc, state.saveName);
+  }
+  renderSave();
+  renderBox();
+  renderMode();
+  $('saveDialog').close();
+  const boxN = state.boxDoc?.rows?.length || 0;
+  $('status').textContent = `已导入存档：精英 ${state.saveDoc.report.eliteProgress} · 联盟 ${state.saveDoc.report.leagueProgress} · 专属队 ${state.saveDoc.report.eventTeamFights}${
+    state.boxSource === 'save' ? ` · 已生成盒子 ${boxN}` : ''
+  }`;
+}
+
+function clearSave() {
+  state.saveRaw = null;
+  state.saveDoc = null;
+  state.saveName = '';
+  state.beatablePrepared = null;
+  if (state.boxSource === 'save') {
+    state.boxDoc = null;
+    state.boxText = '';
+    state.boxName = '';
+    state.boxSource = '';
+  }
+  persistSave();
+  renderSave();
+  renderBox();
+  renderMode();
+}
+
+function applySavedSave(saved) {
+  if (!saved?.save) return;
+  try {
+    const doc = parseSaveDocument(saved.save);
+    state.saveRaw = saved.save;
+    state.saveDoc = doc;
+    state.saveName = saved.name || '本地缓存';
+    if (!hasBox() || state.boxSource === 'save') {
+      applyBoxFromSave(doc, state.saveName);
+    }
+    renderSave();
+    renderBox();
+  } catch {
+    /* ignore corrupt cache */
+  }
 }
 
 function applySavedBox(saved) {
@@ -1160,6 +1666,7 @@ function applySavedBox(saved) {
   state.boxDoc = doc;
   state.boxText = saved.text;
   state.boxName = saved.name || '本地缓存';
+  state.boxSource = 'file';
   renderBox();
 }
 
@@ -1527,6 +2034,7 @@ async function boot() {
     $('kindConfig').disabled = false;
     $('importBox').disabled = false;
     $('clearBox').disabled = false;
+    if ($('importSave')) $('importSave').disabled = false;
     renderKinds();
     renderFightOptions();
     renderUnderPanel();
@@ -1535,6 +2043,8 @@ async function boot() {
 
     const saved = loadBox();
     if (saved) applySavedBox(saved);
+    const savedSave = loadSave();
+    if (savedSave) applySavedSave(savedSave);
 
     $('status').textContent = `就绪：共 ${state.fights.length} 场离线挑战。`;
     updateRunEnabled();
@@ -1612,6 +2122,50 @@ function bindEvents() {
     const text = $('boxPaste').value;
     if (text.trim()) previewBoxText(text, '粘贴导入');
   });
+
+  if ($('importSave')) {
+    $('importSave').addEventListener('click', () => {
+      $('savePaste').value = '';
+      $('savePreview').hidden = true;
+      $('saveConfirm').disabled = true;
+      $('saveImportStatus').textContent = '';
+      state.pendingSave = null;
+      $('saveDialog').showModal();
+    });
+  }
+  if ($('clearSave')) $('clearSave').addEventListener('click', () => clearSave());
+  if ($('saveCancel')) $('saveCancel').addEventListener('click', () => $('saveDialog').close());
+  if ($('saveConfirm')) $('saveConfirm').addEventListener('click', () => confirmSaveImport());
+  if ($('savePick')) $('savePick').addEventListener('click', () => $('saveFile').click());
+  if ($('saveFile')) {
+    $('saveFile').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      $('savePaste').value = text;
+      previewSaveText(text, file.name);
+      e.target.value = '';
+    });
+  }
+  if ($('savePaste')) {
+    $('savePaste').addEventListener('input', () => {
+      const text = $('savePaste').value;
+      if (text.trim()) previewSaveText(text, '粘贴导入');
+    });
+  }
+  if ($('beatableRef')) {
+    $('beatableRef').addEventListener('change', (e) => {
+      state.beatableWantRef = !!e.target.checked;
+    });
+  }
+  if ($('beatableFilters')) {
+    $('beatableFilters').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-bf]');
+      if (!btn) return;
+      state.beatableFilter = btn.dataset.bf;
+      renderBeatableCatalogList();
+    });
+  }
 
   document.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();

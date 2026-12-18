@@ -18,6 +18,13 @@ import {
   buildSubstituteTeams,
   summarizeSubstitute,
 } from './substitute.mjs';
+import {
+  BEATABLE_PCT,
+  BEATABLE_RUNS,
+  BEATABLE_SEED_START,
+  prepareBeatableScan,
+  isBeatable,
+} from './beatable.mjs';
 
 const rootDir = new URL('../../', import.meta.url);
 const wasmJsPath = fileURLToPath(new URL('offline/wasm/pokecatch_wasm.js', rootDir));
@@ -314,7 +321,7 @@ function validateSnapshot(entry, snapshot, whenMs, meta) {
   return { snap: snapshot, warnings };
 }
 
-function buildFightSpec(entry, snap, whenMs, shinyBonuses) {
+function buildFightSpec(entry, snap, whenMs, shinyBonuses, config) {
   const s = snap || entry.template || {};
   const spec = {
     key: entry.key,
@@ -366,8 +373,11 @@ function buildFightSpec(entry, snap, whenMs, shinyBonuses) {
     spec.under_start = s.start || 150;
     spec.under_best = s.best || 179;
     spec.under_dex_max = s.dexMax || 493;
-    spec.under_max_floor = s.maxFloor || 300;
+    // Align with CONFIG.UNDERGROUND.FLOORS (default 1000). Never silently cap at 300.
+    spec.under_max_floor = s.maxFloor || config?.UNDERGROUND?.FLOORS || 1000;
     spec.under_force_max_level = true;
+    // Progressed saves unlock casinos → trainer victories burn 1 la(). Fresh BOX: pass casinoOk:false.
+    spec.casino_ok = s.casinoOk != null ? !!s.casinoOk : true;
   } else if (entry.kind === 'wb') {
     if (s.n != null && s.day) spec.key = `wb:${s.n}:${s.day}`;
     if (s.boost != null) spec.wb_boost = Number(s.boost);
@@ -555,6 +565,185 @@ export function createWasmService({ poolSize } = {}) {
       throw new Error(`未知操作：${action}`);
     }
 
+    const modeHint = input.mode === 'sub' ? 'substitute' : input.mode;
+    if (modeHint === 'beatable') {
+      check(input.save != null, '可打过扫描需要 --save 完整存档 JSON');
+      const levelMode = input.level === 'max' ? 'max' : 'real';
+      const wantRef =
+        input.ref === true ||
+        input.ref === '1' ||
+        input.ref === 'true' ||
+        input.targetRef === true ||
+        input['target-ref'] === true;
+      let boxDoc = null;
+      if (input.text != null) boxDoc = importBoxWithData(gd, input.text);
+      const prepared = prepareBeatableScan({
+        save: input.save,
+        boxDoc,
+        gameData: gd,
+        levelMode,
+      });
+      const doc = prepared.boxDoc;
+      const shinyBonuses = {};
+      for (const b of doc.bonuses || []) {
+        const rk = REGION_ZH.get(b.region);
+        if (rk) shinyBonuses[rk] = b.bonus;
+      }
+      const whenMs = input.when ? Date.parse(input.when) : Date.now();
+      check(Number.isFinite(whenMs), `无效的 --when 时间：${input.when}`);
+      const whenIso = new Date(whenMs).toISOString();
+
+      const runTrialsParallel = async (fight, teamMons, seedStart, count, label) => {
+        const seeds = Array.from({ length: count }, (_, i) => seedStart + i);
+        const chunks = [];
+        const chunkSize = Math.max(10, Math.ceil(count / (pool.size * 2)));
+        for (let i = 0; i < seeds.length; i += chunkSize) chunks.push(seeds.slice(i, i + chunkSize));
+        let done = 0;
+        const parts = await Promise.all(
+          chunks.map(async (sub) => {
+            const r = await pool.call({ op: 'run_trials', fight, team: teamMons, seeds: sub }, signal);
+            done += sub.length;
+            onProgress?.({ label, runs: done, total: count });
+            return r;
+          }),
+        );
+        const trials = parts.flatMap((p) => p.trials || []);
+        const wins = trials.filter((t) => t.win).length;
+        const progSum = trials.reduce((s, t) => s + (t.prog || 0), 0);
+        const winSteps = trials.filter((t) => t.win).map((t) => t.steps || 0);
+        const stepsAvg = winSteps.length
+          ? winSteps.reduce((s, x) => s + x, 0) / winSteps.length
+          : trials.length
+            ? trials.reduce((s, t) => s + (t.steps || 0), 0) / trials.length
+            : 0;
+        return {
+          n: trials.length,
+          wins,
+          rate: trials.length ? wins / trials.length : 0,
+          prog: trials.length ? progSum / trials.length : 0,
+          steps_avg: stepsAvg,
+          trials,
+        };
+      };
+
+      const results = [];
+      const totalScans = prepared.scannable.length;
+      let scanIdx = 0;
+      for (const row of prepared.scannable) {
+        scanIdx += 1;
+        const entry = gd._fightByKey.get(row.key);
+        check(entry, `未知场次：${row.key}`);
+        const fight = buildFightSpec(entry, null, whenMs, shinyBonuses, gd.config);
+        const label = `可打过 ${scanIdx}/${totalScans} · ${row.title}`;
+        onProgress?.({ label, runs: 0, total: BEATABLE_RUNS });
+        const stats = await runTrialsParallel(
+          fight,
+          row.team,
+          BEATABLE_SEED_START,
+          BEATABLE_RUNS,
+          label,
+        );
+        const formatted = formatTeamRow(gd, row.team, stats, { trials: stats.trials });
+        const rate = stats.rate;
+        const beatable = isBeatable(rate);
+        let targetRef = null;
+        if (!beatable && wantRef) {
+          onProgress?.({
+            label: `培养参考 · ${row.title}`,
+            runs: 0,
+            total: 1,
+          });
+          const boxEntries = doc.rows.map((r) => ({
+            uid: r.uid,
+            id: r.id,
+            level: gd.config?.MAX_LEVEL || 100,
+            xp: 0,
+            rank: r.rank || 0,
+            shiny: !!r.shiny,
+            taste: null,
+            ban: [],
+            away: false,
+          }));
+          const res = await pool.call(
+            { op: 'search_target', fight, box_mons: boxEntries, tier: 'parity' },
+            signal,
+          );
+          const ceiling = (res.lanes || []).find((l) => l.lane === 'ceiling' || /天花|ceiling/i.test(l.label || ''));
+          const lane = ceiling || (res.lanes || [])[res.lanes.length - 1] || null;
+          if (lane) {
+            targetRef = formatTeamRow(gd, lane.team, lane.stats, {
+              lane: lane.lane,
+              label: lane.label || '培养参考·天花板',
+              gaps: lane.gaps,
+              trials: lane.trials,
+            });
+          }
+        }
+        results.push({
+          key: row.key,
+          kind: row.kind,
+          title: row.title,
+          subtitle: row.subtitle,
+          tier: row.tier,
+          teamKey: row.teamKey,
+          teamStatus: row.teamStatus,
+          openAssumed: true,
+          beatable,
+          threshold: BEATABLE_PCT,
+          now: formatted,
+          targetRef,
+          gaps: row.gaps,
+          notes: row.notes,
+        });
+      }
+
+      const skipped = prepared.skipped.map((row) => ({
+        key: row.key,
+        kind: row.kind,
+        title: row.title,
+        subtitle: row.subtitle,
+        tier: row.tier,
+        teamKey: row.teamKey,
+        teamStatus: row.teamStatus,
+        teamSummary: row.teamSummary,
+        gaps: row.gaps,
+        openAssumed: true,
+        skipped: true,
+      }));
+
+      return {
+        version,
+        backend: 'wasm',
+        mode: 'beatable',
+        fight: 'beatable:next-tier',
+        title: '可打过的精英传说 / 精英联盟',
+        when: whenIso,
+        level: levelMode,
+        imported: doc.rows.length,
+        threshold: BEATABLE_PCT,
+        runs: BEATABLE_RUNS,
+        seedStart: BEATABLE_SEED_START,
+        importReport: prepared.importReport,
+        catalog: prepared.catalog.map((r) => ({
+          key: r.key,
+          kind: r.kind,
+          title: r.title,
+          tier: r.tier,
+          teamKey: r.teamKey,
+          teamStatus: r.teamStatus,
+          teamSummary: r.teamSummary,
+          scannable: r.scannable,
+          gaps: r.gaps,
+        })),
+        results,
+        beatable: results.filter((r) => r.beatable),
+        below: results.filter((r) => !r.beatable),
+        skipped,
+        warnings: prepared.warnings,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+
     check(input.fight, '缺少 --fight 场次键');
     const teamTokens = parseTeamTokens(input.team);
     const isUnderMulti =
@@ -618,7 +807,7 @@ export function createWasmService({ poolSize } = {}) {
 
     const fight = xpResolved?.spec
       ? { ...xpResolved.spec, shiny_bonuses: shinyBonuses }
-      : buildFightSpec(entry, snap, whenMs, shinyBonuses);
+      : buildFightSpec(entry, snap, whenMs, shinyBonuses, gd.config);
 
     const toPoolEntry = (row) => {
       const strength = snap?.taste?.[row.uid];
@@ -730,10 +919,21 @@ export function createWasmService({ poolSize } = {}) {
           { op: 'underground_trials', fight, team: selectedTeam, seeds },
           signal,
         );
+        const floors = (res.trials || []).map((t) => t.floor).filter((f) => Number.isFinite(f));
+        const reachAt = (th) =>
+          floors.length ? floors.filter((f) => f >= th).length / floors.length : (th <= 200 ? res[`reach_${th}`] : 0);
         out.now = {
           depth: +res.mean_floor.toFixed(1),
           median: res.p50,
-          reach: { 150: res.reach_150, 200: res.reach_200 },
+          minFloor: res.min_floor,
+          maxFloor: res.max_floor,
+          reach: {
+            150: res.reach_150,
+            200: res.reach_200,
+            300: reachAt(300),
+            400: reachAt(400),
+            450: reachAt(450),
+          },
           geodeLegend: res.geode_legend,
           geodeSupreme: res.geode_supreme,
           n: res.runs,
@@ -752,33 +952,18 @@ export function createWasmService({ poolSize } = {}) {
     } else if (mode === 'recommend') {
       out.excludeIds = excludeIds;
       if (fight.kind === 'underground' || fight.kind === 'candy') {
-        const depthRuns = tier === 'deep' ? 80 : 40;
-        const teamSize =
+        const label =
           fight.kind === 'underground'
-            ? gd.config?.UNDERGROUND?.TEAM || 3
-            : gd.config?.CANDY_RUN?.TEAM || 6;
-        onProgress?.({
-          label: `WASM 构建${fight.kind === 'underground' ? '地下通道' : '糖果工厂'}候选池…`,
-          runs: 0,
-          total: depthRuns + 40,
-        });
-        const poolResp = await pool.call(
-          { op: 'recommend_pool', fight, rank: 5, exclude_ids: excludeIds, limit: 48 },
-          signal,
-        );
-        const bestTeam = (poolResp.seeds?.[0] || poolResp.pool || []).slice(0, teamSize);
-        check(bestTeam.length > 0, '推荐池为空，请检查禁用名单或场次配置');
-        const seeds = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
-        const op = fight.kind === 'underground' ? 'underground_trials' : 'candy_trials';
-        onProgress?.({
-          label: `WASM ${fight.kind === 'underground' ? '地下通道' : '糖果工厂'}深度模拟 (${depthRuns})`,
-          runs: 0,
-          total: depthRuns,
-        });
+            ? `WASM 地下通道全图鉴推荐 (${tier})`
+            : `WASM 糖果工厂全图鉴推荐 (${tier})`;
+        onProgress?.({ label, runs: 0, total: 0 });
+        const op =
+          fight.kind === 'underground' ? 'search_under_recommend' : 'search_candy_recommend';
         const res = await pool.call(
-          { op, fight, team: bestTeam.map((e) => e.mon || e), seeds },
+          { op, fight, tier, exclude_ids: excludeIds },
           signal,
         );
+        check(res?.team?.length, '推荐池为空，请检查禁用名单或场次配置');
         if (fight.kind === 'underground') {
           out.recommend = {
             depth: +Number(res.mean_floor || 0).toFixed(1),
@@ -786,9 +971,9 @@ export function createWasmService({ poolSize } = {}) {
             reach: { 150: res.reach_150, 200: res.reach_200 },
             geodeLegend: res.geode_legend,
             geodeSupreme: res.geode_supreme,
-            n: res.runs || 0,
-            team: formatTeamRow(gd, bestTeam, {}).team,
-            rank: 5,
+            n: res.n || 0,
+            team: formatTeamRow(gd, res.team, {}).team,
+            rank: res.rank ?? 5,
             stable: false,
           };
         } else {
@@ -796,9 +981,9 @@ export function createWasmService({ poolSize } = {}) {
             depth: +Number(res.mean_floor || 0).toFixed(1),
             median: res.p50 || 0,
             reach: { 10: res.reach_10, 20: res.reach_20, 40: res.reach_40 },
-            n: res.runs || 0,
-            team: formatTeamRow(gd, bestTeam, {}).team,
-            rank: 5,
+            n: res.n || 0,
+            team: formatTeamRow(gd, res.team, {}).team,
+            rank: res.rank ?? 5,
             stable: false,
           };
         }

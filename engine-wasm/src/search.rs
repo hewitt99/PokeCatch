@@ -423,6 +423,41 @@ fn sample_foes_for_heuristic(fight: &FightSpec, data: &GameData) -> Vec<Mon> {
                 foes.push(Mon::new_foe(format!("h{}", foes.len()), id, 95, false));
             }
         }
+        "underground" => {
+            // Theme-typed wild foes so full-dex heuristic prefers coverage over pure HP walls
+            // (empty foes previously ranked Blissey/Slaking first and poisoned recommend seeds).
+            let theme = fight
+                .under_theme
+                .as_deref()
+                .and_then(|k| data.under.themes.iter().find(|t| t.key == k))
+                .or_else(|| data.under.themes.first());
+            if let Some(th) = theme {
+                let dex_max = fight.under_dex_max.unwrap_or(493).max(151);
+                let mut n = 0usize;
+                for p in &data.pokemon {
+                    if p.is_art || p.is_mega || p.legendary || p.mythical || p.baby {
+                        continue;
+                    }
+                    if p.id < 1 || p.id > dex_max {
+                        continue;
+                    }
+                    if !th.types.iter().any(|&t| p.has_type(t)) {
+                        continue;
+                    }
+                    let lv = 70 + (n as i32) * 5;
+                    foes.push(Mon::new_foe(
+                        format!("h{}", foes.len()),
+                        p.id,
+                        lv.min(data.cfg.max_level),
+                        false,
+                    ));
+                    n += 1;
+                    if n >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
         _ => {}
     }
     foes
@@ -1604,6 +1639,15 @@ pub struct UnderMultiResult {
     pub total_runs: usize,
 }
 
+fn depth_search_budget(tier: SearchTier) -> (usize, usize, usize) {
+    // (candidate window, swap rounds, final depth MC seeds)
+    match tier {
+        SearchTier::Deep => (48, 5, 80),
+        SearchTier::Fast => (32, 4, 40),
+        SearchTier::Parity => (24, 3, 40),
+    }
+}
+
 /// Probe + 1-swap screen, then depth MC for one underground theme on a filtered pool.
 fn search_one_under_theme(
     fight: &FightSpec,
@@ -1627,6 +1671,8 @@ fn search_one_under_theme(
         return None;
     }
     let mut total_runs = 0usize;
+    let (cand_limit, swap_rounds, depth_runs) = depth_search_budget(tier);
+    let cand_limit = pool.len().min(cand_limit);
 
     let eval_probe = |t: &[PoolEntry], runs: &mut usize| -> f64 {
         let mi = team_mon_inputs(t);
@@ -1640,8 +1686,7 @@ fn search_one_under_theme(
     };
 
     let mut best_score = eval_probe(&best_team, &mut total_runs);
-    let cand_limit = pool.len().min(16);
-    for _ in 0..3 {
+    for _ in 0..swap_rounds {
         let mut improved = false;
         for slot in 0..best_team.len() {
             let mut without = best_team.clone();
@@ -1666,10 +1711,6 @@ fn search_one_under_theme(
     }
 
     let mi = team_mon_inputs(&best_team);
-    let depth_runs = match tier {
-        SearchTier::Deep => 80,
-        _ => 40,
-    };
     let mut depth_trials = Vec::with_capacity(depth_runs);
     for s in 0..depth_runs {
         depth_trials.push(run_under_trial(fight, &mi, 1000 + (s as i32), data));
@@ -1679,6 +1720,164 @@ fn search_one_under_theme(
     // Drop per-trial payload for multi-plan responses (keep aggregates only).
     summary.trials.clear();
     Some((best_team, summary, total_runs))
+}
+
+/// Full-dex underground recommend: build R5 pool, probe+swap, then depth MC.
+/// Offline/CLI previously took heuristic top-3 only (Blissey/Slaking tanks) — that path is gone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnderRecommendResult {
+    pub rank: u8,
+    pub team: Vec<PoolEntry>,
+    pub mean_floor: f64,
+    pub p50: i32,
+    pub reach_150: f64,
+    pub reach_200: f64,
+    pub geode_legend: f64,
+    pub geode_supreme: f64,
+    pub n: usize,
+    pub total_runs: usize,
+}
+
+pub fn search_under_recommend(
+    fight: &FightSpec,
+    tier: SearchTier,
+    exclude: &[ExcludeKey],
+    exclude_ids: &[i32],
+    data: &GameData,
+) -> Option<UnderRecommendResult> {
+    let rank = rank_cap_for(fight, data);
+    let mut pool = build_recommend_pool_ex(fight, rank, exclude, exclude_ids, data);
+    let pool_cap = match tier {
+        SearchTier::Deep => 96,
+        SearchTier::Fast => 64,
+        SearchTier::Parity => 48,
+    };
+    pool.truncate(pool_cap);
+    let (team, summary, total_runs) = search_one_under_theme(fight, &pool, tier, data)?;
+    Some(UnderRecommendResult {
+        rank,
+        team,
+        mean_floor: summary.mean_floor,
+        p50: summary.p50,
+        reach_150: summary.reach_150,
+        reach_200: summary.reach_200,
+        geode_legend: summary.geode_legend,
+        geode_supreme: summary.geode_supreme,
+        n: summary.runs,
+        total_runs,
+    })
+}
+
+/// Full-dex candy recommend: probe floor screen + depth MC (same bug class as underground).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CandyRecommendResult {
+    pub rank: u8,
+    pub team: Vec<PoolEntry>,
+    pub mean_floor: f64,
+    pub p50: i32,
+    pub reach_10: f64,
+    pub reach_20: f64,
+    pub reach_40: f64,
+    pub n: usize,
+    pub total_runs: usize,
+}
+
+fn search_one_candy(
+    fight: &FightSpec,
+    pool: &[PoolEntry],
+    tier: SearchTier,
+    data: &GameData,
+) -> Option<(Vec<PoolEntry>, CandyDepthSummary, usize)> {
+    let team_n = team_size_for(fight, data);
+    if pool.len() < team_n {
+        return None;
+    }
+    let mut probe = fight.candy_start.unwrap_or(20).max(20);
+    if probe % 5 == 0 {
+        probe -= 1;
+    }
+    let seeds = build_seed_teams(fight, pool, data);
+    let mut best_team: Vec<PoolEntry> = seeds.into_iter().next().unwrap_or_default();
+    if best_team.len() < team_n {
+        return None;
+    }
+    let mut total_runs = 0usize;
+    let (cand_limit, swap_rounds, depth_runs) = depth_search_budget(tier);
+    let cand_limit = pool.len().min(cand_limit);
+
+    let eval_probe = |t: &[PoolEntry], runs: &mut usize| -> f64 {
+        let mi = team_mon_inputs(t);
+        let mut sc = 0.0;
+        for s in 0..8 {
+            let r = run_candy_floor_trial(fight, &mi, probe, s, data);
+            *runs += 1;
+            sc += (if r.win { 1.0 } else { 0.0 }) + 0.5 * r.prog;
+        }
+        sc
+    };
+
+    let mut best_score = eval_probe(&best_team, &mut total_runs);
+    for _ in 0..swap_rounds {
+        let mut improved = false;
+        for slot in 0..best_team.len() {
+            let mut without = best_team.clone();
+            without.remove(slot);
+            for cand in pool.iter().take(cand_limit) {
+                if !fits_team(fight, &without, cand, data) {
+                    continue;
+                }
+                let mut trial = without.clone();
+                trial.insert(slot, cand.clone());
+                let sc = eval_probe(&trial, &mut total_runs);
+                if sc > best_score + 1e-9 {
+                    best_score = sc;
+                    best_team = trial;
+                    improved = true;
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    let mi = team_mon_inputs(&best_team);
+    let mut depth_trials = Vec::with_capacity(depth_runs);
+    for s in 0..depth_runs {
+        depth_trials.push(run_candy_trial(fight, &mi, 1000 + (s as i32), data));
+        total_runs += 1;
+    }
+    let summary = summarize_candy_depth(depth_trials);
+    Some((best_team, summary, total_runs))
+}
+
+pub fn search_candy_recommend(
+    fight: &FightSpec,
+    tier: SearchTier,
+    exclude: &[ExcludeKey],
+    exclude_ids: &[i32],
+    data: &GameData,
+) -> Option<CandyRecommendResult> {
+    let rank = rank_cap_for(fight, data);
+    let mut pool = build_recommend_pool_ex(fight, rank, exclude, exclude_ids, data);
+    let pool_cap = match tier {
+        SearchTier::Deep => 96,
+        SearchTier::Fast => 64,
+        SearchTier::Parity => 48,
+    };
+    pool.truncate(pool_cap);
+    let (team, summary, total_runs) = search_one_candy(fight, &pool, tier, data)?;
+    Some(CandyRecommendResult {
+        rank,
+        team,
+        mean_floor: summary.mean_floor,
+        p50: summary.p50,
+        reach_10: summary.reach_10,
+        reach_20: summary.reach_20,
+        reach_40: summary.reach_40,
+        n: summary.runs,
+        total_runs,
+    })
 }
 
 /// Multi-theme underground plans: greedily lock the theme whose best remaining team
@@ -2936,6 +3135,53 @@ mod target_tests {
             has_counter || rec.stats.rate + 1e-9 >= 0.35,
             "expected a type-resist/status counter piece (or ≥35% if another axis wins); team={:?}",
             rec.team.iter().map(|e| (e.mon.id, e.mon.shiny)).collect::<Vec<_>>(),
+        );
+    }
+
+    /// Underground full-dex recommend must run probe+swap (not heuristic top-3 tanks).
+    #[test]
+    fn underground_recommend_escapes_blissey_slaking_seed() {
+        let gd = load_gd();
+        let fight = serde_json::from_value(serde_json::json!({
+            "key": "underground:flooded:150",
+            "kind": "underground",
+            "id": 0,
+            "foe": 0,
+            "reg": "",
+            "tier": 0,
+            "chroma": 0,
+            "step": 0,
+            "ch": 0,
+            "from": 0,
+            "under_theme": "flooded",
+            "under_start": 150,
+            "under_best": 179,
+            "under_dex_max": 493,
+            "under_force_max_level": true
+        }))
+        .expect("under fight");
+
+        let foes = sample_foes_for_heuristic(&fight, &gd);
+        assert!(
+            !foes.is_empty(),
+            "underground heuristic must sample theme foes (else HP walls dominate)"
+        );
+
+        let rec = search_under_recommend(&fight, SearchTier::Parity, &[], &[], &gd)
+            .expect("under recommend");
+        assert_eq!(rec.team.len(), 3);
+        assert!(
+            rec.total_runs > rec.n,
+            "probe swaps must add runs beyond final depth MC; total={} n={}",
+            rec.total_runs,
+            rec.n
+        );
+        let ids: Vec<i32> = rec.team.iter().map(|e| e.mon.id).collect();
+        // Old offline path locked Blissey(242)+Slaking(289)+Mega Mewtwo Y(71502).
+        assert!(
+            !(ids.contains(&242) && ids.contains(&289)),
+            "flooded recommend must not stick on Blissey+Slaking tank seed; got {:?}",
+            ids
         );
     }
 }

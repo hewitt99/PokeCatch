@@ -1,0 +1,128 @@
+{
+  "$schema_note": "External community resource sites for PokeCatch. Fetch cache goes to gitignored dev/resources/.",
+  "updated": "2026-12-18",
+  "sources": [
+    {
+      "id": "pokecatch-scorer",
+      "name": "PokeCatch Scorer",
+      "kind": "scoring",
+      "site": "https://wddvictor.github.io/pokecatch-scorer/",
+      "deep_link": "https://wddvictor.github.io/pokecatch-scorer/#tab=biomes",
+      "repo": "https://github.com/wddvictor/pokecatch-scorer",
+      "pages_root": "https://wddvictor.github.io/pokecatch-scorer",
+      "notes": [
+        "Static rankings for overall / bosses / biomes(underground) / tower / league (0–200 relative scores).",
+        "Primary payload is docs/scores.js → window.SCORES (meta + roster + baseline boards).",
+        "Daily shiny / legendary mega raid overview loads Paris-day JSON from public DayFile storage.",
+        "Does not read saves; scores are precomputed from the public game client."
+      ],
+      "tabs": ["overall", "bosses", "biomes", "tower", "league"],
+      "artifacts": [
+        {
+          "id": "scores",
+          "url": "https://wddvictor.github.io/pokecatch-scorer/scores.js",
+          "path": "scores.js",
+          "format": "js-window",
+          "global": "SCORES",
+          "description": "Baseline boards + meta (clientVersion, clientSha, packs)."
+        },
+        {
+          "id": "scoring-doc",
+          "url": "https://wddvictor.github.io/pokecatch-scorer/scoring.md",
+          "path": "scoring.md",
+          "format": "markdown",
+          "description": "Scoring formula documentation."
+        },
+        {
+          "id": "names-zh-Hans",
+          "url": "https://wddvictor.github.io/pokecatch-scorer/locales/zh-Hans.names.js",
+          "path": "locales/zh-Hans.names.js",
+          "format": "js",
+          "description": "Generated zh-Hans species name table."
+        },
+        {
+          "id": "raids-loader",
+          "url": "https://wddvictor.github.io/pokecatch-scorer/raids.js",
+          "path": "raids.js",
+          "format": "js",
+          "description": "Client helper that fetches DayFile JSON + local weather mega schedule."
+        }
+      ],
+      "dayfile": {
+        "base": "https://qglircqqrtgdvxawisoz.supabase.co/storage/v1/object/public/day/",
+        "pattern": "{YYYY-MM-DD}.json",
+        "timezone": "Europe/Paris",
+        "description": "Public daily raid file (shiny raids + legendary mega when published)."
+      }
+    },
+    {
+      "id": "pokecatch-online-guide",
+      "name": "PokeCatch Online 攻略站",
+      "kind": "guide",
+      "site": "https://eeeeeeeedison.github.io/pokecatch-online-guide/",
+      "deep_link": "https://eeeeeeeedison.github.io/pokecatch-online-guide/guide/legendary-challenges",
+      "repo": "https://github.com/eeeeeeeedison/pokecatch-online-guide",
+      "pages_root": "https://eeeeeeeedison.github.io/pokecatch-online-guide",
+      "notes": [
+        "VitePress static guide: legendary challenges, underground, candy factory, world boss, growth route, pokedex, etc.",
+        "Challenge recommendation tables are bundled into hashed JS chunks under /assets/chunks/ (not a stable raw JSON URL).",
+        "Daily shiny raid history is archived via GitHub Actions; homepage can also fall back to the public DayFile.",
+        "Visual brand tokens (coral + cool navy) are a reference for this extension panel theme."
+      ],
+      "sections": [
+        "guide/legendary-challenges",
+        "guide/underground",
+        "guide/candy-factory",
+        "guide/world-boss",
+        "guide/growth-route",
+        "guide/core-growth",
+        "reference/pokedex",
+        "reference/mega",
+        "reference/honey-tree"
+      ],
+      "artifacts": [
+        {
+          "id": "readme",
+          "url": "https://raw.githubusercontent.com/eeeeeeeedison/pokecatch-online-guide/main/README.md",
+          "path": "README.md",
+          "format": "markdown",
+          "description": "Repo README: sync/build and daily raid archive workflow."
+        },
+        {
+          "id": "challenge-recommendations",
+          "url": "https://raw.githubusercontent.com/eeeeeeeedison/pokecatch-online-guide/main/shared/challenge-recommendations.mjs",
+          "path": "shared/challenge-recommendations.mjs",
+          "format": "mjs",
+          "description": "Shared challenge recommendation module (source form)."
+        },
+        {
+          "id": "challenge-quotas",
+          "url": "https://raw.githubusercontent.com/eeeeeeeedison/pokecatch-online-guide/main/shared/challenge-quotas.mjs",
+          "path": "shared/challenge-quotas.mjs",
+          "format": "mjs",
+          "description": "Shared challenge quota helpers."
+        },
+        {
+          "id": "daily-raid-calendar",
+          "url": "https://raw.githubusercontent.com/eeeeeeeedison/pokecatch-online-guide/main/shared/daily-raid-calendar.mjs",
+          "path": "shared/daily-raid-calendar.mjs",
+          "format": "mjs",
+          "description": "Daily raid calendar helpers."
+        },
+        {
+          "id": "elite-release",
+          "url": "https://raw.githubusercontent.com/eeeeeeeedison/pokecatch-online-guide/main/shared/elite-release.mjs",
+          "path": "shared/elite-release.mjs",
+          "format": "mjs",
+          "description": "Elite release schedule helpers."
+        }
+      ],
+      "dayfile": {
+        "base": "https://qglircqqrtgdvxawisoz.supabase.co/storage/v1/object/public/day/",
+        "pattern": "{YYYY-MM-DD}.json",
+        "timezone": "Europe/Paris",
+        "description": "Same public DayFile used as homepage fallback when archived raid lists are missing."
+      }
+    }
+  ]
+}

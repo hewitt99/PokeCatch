@@ -80,6 +80,10 @@ pub struct FightSpec {
     /// Optional trainer key (`"${since}:${id}"`, defaults to `":"`)
     #[serde(default)]
     pub trainer_key: Option<String>,
+    /// Whether `Adventure` `_t()` casino is unlocked (badges + chapter region).
+    /// When true, trainer victories consume 1 `la()` for `COINS.trainerChance` (even if chance is 0).
+    #[serde(default)]
+    pub casino_ok: Option<bool>,
     /// Story grind flags & XP tracking parameters (for `xp_trials` and real-level training)
     #[serde(default)]
     pub route_grind: bool,
@@ -1403,10 +1407,13 @@ fn award_ko_xp(
     }
 }
 
-/// Exact port of `train.js:xpBetween` across all initial player team mons.
-fn post_victory_rng(b: &ActiveBattle, rng: &mut AwayDice) {
+/// Exact port of victory-side RNG after a KO wipe (`la()` coin / catch stubs).
+/// Trainer coin roll is gated on `casino_ok` matching game `_t()` short-circuit.
+fn post_victory_rng(b: &ActiveBattle, rng: &mut AwayDice, casino_ok: bool) {
     if b.kind == BattleKind::Trainer && b.elite == 0 && !b.is_boss && !b.is_raid {
-        let _ = rng.next_f64(); // `hn()` casino coin drop check (`la() < COINS.trainerChance`)
+        if casino_ok {
+            let _ = rng.next_f64(); // `hn()` / `la() < COINS.trainerChance`
+        }
     } else if b.kind == BattleKind::Wild && b.zone_id.is_none() && !b.is_boss && !b.is_raid {
         // `sim.js:trialInSandbox` sets `b.rate = 0` (not `nocatch`) on story wilds,
         // so `tn(x)` runs with `xt = 0` and `Ht = la` (non-shiny), consuming 1 RNG roll.
@@ -2650,6 +2657,7 @@ pub fn run_trial(
     }
 
     let trainer_key = fight.trainer_key.as_deref().unwrap_or(":");
+    let casino_ok = fight.casino_ok.unwrap_or(false);
     let seed_key = format!("pcwr|{}|{}", fight.key, seed);
     let mut rng = AwayDice::new(trainer_key, &seed_key, data.fo);
     let mut trace = Vec::new();
@@ -2868,9 +2876,7 @@ pub fn run_trial(
                                 trace,
                             };
                         }
-                        if b.kind == BattleKind::Trainer && b.elite == 0 && !b.is_boss && !b.is_raid {
-                            let _ = rng.next_f64(); // `hn()` casino coin drop check
-                        }
+                        post_victory_rng(b, &mut rng, casino_ok);
                         battle = None;
                         node_idx += 1;
                         continue;
@@ -2997,7 +3003,7 @@ pub fn run_trial(
                             trace,
                         };
                     }
-                    post_victory_rng(b, &mut rng);
+                    post_victory_rng(b, &mut rng, casino_ok);
                     battle = None;
                     node_idx += 1;
                     continue;
@@ -3175,7 +3181,7 @@ pub fn run_trial(
                             trace,
                         };
                     }
-                    post_victory_rng(b, &mut rng);
+                    post_victory_rng(b, &mut rng, casino_ok);
                     battle = None;
                     node_idx += 1;
                     continue;
@@ -3200,7 +3206,7 @@ pub fn run_trial(
                                 trace,
                             };
                         }
-                        post_victory_rng(b, &mut rng);
+                        post_victory_rng(b, &mut rng, casino_ok);
                         battle = None;
                         node_idx += 1;
                         continue;
@@ -3253,8 +3259,9 @@ pub(crate) struct TowerFloorOutcome {
     pub err: bool,
 }
 
-/// Fight one CandyRun trainer floor reusing the exact `Adventure.step` battle primitives.
-/// Team HP and status carry over between floors; `hn()` casino coin drop is skipped (`na.tower`).
+/// Fight one CandyRun / Underground trainer floor reusing `Adventure.step` battle primitives.
+/// Team HP and status carry over between floors.
+/// When `casino_ok`, trainer victories burn 1 RNG matching game `_t()&&la()<COINS.trainerChance`.
 pub(crate) fn run_tower_trainer_node(
     foe_team: Vec<(i32, i32, u8)>,
     rank: u8,
@@ -3265,6 +3272,7 @@ pub(crate) fn run_tower_trainer_node(
     data: &GameData,
     rng: &mut AwayDice,
     step_budget: i32,
+    casino_ok: bool,
 ) -> TowerFloorOutcome {
     let node = StagedNode {
         kind: NodeKind::TrainerBattle {
@@ -3327,6 +3335,7 @@ pub(crate) fn run_tower_trainer_node(
                 let foe_ratio = battle.enemies.iter().map(|e| cur_hp(e, ctx, data) as f64).sum::<f64>()
                     / battle.enemies.iter().map(|e| max_hp(e, ctx, data) as f64).sum::<f64>().max(1.0);
                 if ally_ratio > foe_ratio {
+                    post_victory_rng(&battle, rng, casino_ok);
                     return TowerFloorOutcome {
                         won: true,
                         prog: 1.0,
@@ -3409,6 +3418,7 @@ pub(crate) fn run_tower_trainer_node(
                 battle.enemies[target_fi] = def_copy;
             }
             if battle.alive_enemies_indices().is_empty() {
+                post_victory_rng(&battle, rng, casino_ok);
                 return TowerFloorOutcome {
                     won: true,
                     prog: 1.0,
@@ -3476,6 +3486,7 @@ pub(crate) fn run_tower_trainer_node(
                 };
             }
             if battle.alive_enemies_indices().is_empty() {
+                post_victory_rng(&battle, rng, casino_ok);
                 return TowerFloorOutcome {
                     won: true,
                     prog: 1.0,
@@ -3488,6 +3499,7 @@ pub(crate) fn run_tower_trainer_node(
                 post_action_status(&mut battle, &mut ec, false, ctx, data);
                 battle.enemies[actor_idx] = ec;
                 if battle.alive_enemies_indices().is_empty() {
+                    post_victory_rng(&battle, rng, casino_ok);
                     return TowerFloorOutcome {
                         won: true,
                         prog: 1.0,

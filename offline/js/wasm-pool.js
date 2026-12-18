@@ -403,14 +403,21 @@ export class WasmPool {
       spec.candy_start = Math.max(1, Math.floor(+(entry.start ?? tpl.start ?? 1)));
       spec.candy_dex_max = 493;
       spec.candy_max_floor = 200;
+      spec.casino_ok = tpl.casinoOk != null ? !!tpl.casinoOk : true;
     }
     if (entry.kind === 'underground') {
       spec.under_theme = entry.theme || tpl.theme || 'volcanic';
       spec.under_start = tpl.start || 150;
       spec.under_best = tpl.best || 179;
       spec.under_dex_max = tpl.dexMax || 493;
-      spec.under_max_floor = 300;
+      // Must match CONFIG.UNDERGROUND.FLOORS (1000). Hardcoding 300 capped strong teams at median 300.
+      spec.under_max_floor = Math.max(
+        1,
+        Math.floor(+(this.gameData?.config?.UNDERGROUND?.FLOORS || tpl.maxFloor || 1000)),
+      );
       spec.under_force_max_level = true;
+      // Offline UI assumes progressed save (badges → Adventure `_t()` casino). Matches extension casinoOk.
+      spec.casino_ok = tpl.casinoOk != null ? !!tpl.casinoOk : true;
     }
     if (entry.kind === 'wb' && entry.phase === 'shield') {
       spec.wb_boost = 1.0;
@@ -471,45 +478,18 @@ export class WasmPool {
       };
     }
 
-    // Special case: Underground expedition depth
+    // Underground: full-dex probe+swap search (never heuristic top-3 alone).
     if (fight.kind === 'underground') {
-      const depthRuns = tier === 'deep' ? 80 : 40;
-      let runsDone = 0;
-      const report = (label, est) => onProgress?.({ label, runs: runsDone, total: Math.max(runsDone, est) });
-      report('构建地下通道全图鉴候选池…', depthRuns + 80);
-      const poolResp = await this.call(
-        { op: 'recommend_pool', fight, rank: 5, exclude: banned, limit: 48 },
+      onProgress?.({
+        label: `地下通道全图鉴推荐 · ${cfg.label}（探针换人 + 深度 MC…）`,
+        runs: 0,
+        total: 0,
+      });
+      const res = await this.call(
+        { op: 'search_under_recommend', fight, tier, exclude: banned },
         gen,
       );
-      const teamSize = this.gameData?.config?.UNDERGROUND?.TEAM || 3;
-      const bestTeam = (poolResp.seeds?.[0] || poolResp.pool.slice(0, teamSize)).slice(0, teamSize);
-      const seedList = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
-      const chunkSize = Math.max(4, Math.ceil(depthRuns / (this.size * 2)));
-      const chunks = [];
-      for (let i = 0; i < seedList.length; i += chunkSize) chunks.push(seedList.slice(i, i + chunkSize));
-      const parts = await Promise.all(
-        chunks.map(async (seeds) => {
-          const r = await this.call(
-            { op: 'underground_trials', fight, team: bestTeam.map((e) => e.mon || e), seeds },
-            gen,
-          );
-          runsDone += seeds.length;
-          report(`地下通道深度模拟 (${runsDone}/${depthRuns})`, depthRuns);
-          return r;
-        }),
-      );
-      const allTrials = parts.flatMap((p) => p.trials || []);
-      const floors = allTrials.map((t) => t.floor).sort((a, b) => a - b);
-      const mean = floors.length ? floors.reduce((a, b) => a + b, 0) / floors.length : 0;
-      const p50 = floors.length ? floors[Math.floor(floors.length / 2)] : 0;
-      const reach = (th) =>
-        floors.length ? +((floors.filter((f) => f >= th).length / floors.length) * 100).toFixed(1) : 0;
-      const geodeLegend =
-        parts.reduce((s, p) => s + (Number(p.geode_legend) || 0) * (p.trials?.length || 0), 0) /
-        Math.max(1, allTrials.length);
-      const geodeSupreme =
-        parts.reduce((s, p) => s + (Number(p.geode_supreme) || 0) * (p.trials?.length || 0), 0) /
-        Math.max(1, allTrials.length);
+      onProgress?.({ label: '地下通道推荐完成', runs: 0, total: 0 });
       return {
         mode: 'underground',
         fight: entry.key,
@@ -519,53 +499,37 @@ export class WasmPool {
         tierLabel: cfg.label,
         exclude: banned,
         excludeIds: banned.map((e) => e.id),
-        rank: 5,
+        rank: res.rank ?? 5,
         stable: false,
-        depth: +mean.toFixed(1),
-        median: p50,
-        reach: { f150: reach(150), f200: reach(200) },
-        geodeLegend: +geodeLegend.toFixed(2),
-        geodeSupreme: +geodeSupreme.toFixed(3),
-        n: floors.length,
-        team: bestTeam.map((e) => this._enrichMon(e.mon || e)),
+        depth: +Number(res.mean_floor || 0).toFixed(1),
+        median: res.p50 || 0,
+        reach: {
+          f150: +((res.reach_150 || 0) * 100).toFixed(1),
+          f200: +((res.reach_200 || 0) * 100).toFixed(1),
+        },
+        geodeLegend: +Number(res.geode_legend || 0).toFixed(2),
+        geodeSupreme: +Number(res.geode_supreme || 0).toFixed(3),
+        n: res.n || 0,
+        team: (res.team || []).map((e) => this._enrichMon(e.mon || e)),
         rankTips: [],
         ladder: [],
-        totalRuns: runsDone,
+        totalRuns: res.total_runs || 0,
         elapsedMs: Math.round(performance.now() - t0),
       };
     }
 
-    // Special case 2: Candy Factory (probe screen + parallel full-depth trials)
+    // Candy: full-dex probe+swap search (same bug class as underground).
     if (fight.kind === 'candy') {
-      const depthRuns = tier === 'deep' ? 80 : 40;
-      let runsDone = 0;
-      const report = (label, est) => onProgress?.({ label, runs: runsDone, total: Math.max(runsDone, est) });
-      report('构建糖果工厂全图鉴候选池…', depthRuns + 60);
-      const poolResp = await this.call(
-        { op: 'recommend_pool', fight, rank: 5, exclude: banned, limit: 48 },
+      onProgress?.({
+        label: `糖果工厂全图鉴推荐 · ${cfg.label}（探针换人 + 深度 MC…）`,
+        runs: 0,
+        total: 0,
+      });
+      const res = await this.call(
+        { op: 'search_candy_recommend', fight, tier, exclude: banned },
         gen,
       );
-      const bestTeam = poolResp.seeds?.[0] || poolResp.pool.slice(0, 6);
-      const seedList = Array.from({ length: depthRuns }, (_, i) => 1000 + i);
-      const chunkSize = Math.max(4, Math.ceil(depthRuns / (this.size * 2)));
-      const chunks = [];
-      for (let i = 0; i < seedList.length; i += chunkSize) chunks.push(seedList.slice(i, i + chunkSize));
-      const parts = await Promise.all(
-        chunks.map(async (seeds) => {
-          const r = await this.call(
-            { op: 'candy_trials', fight, team: bestTeam.map((e) => e.mon || e), seeds },
-            gen,
-          );
-          runsDone += seeds.length;
-          report(`糖果工厂深度模拟 (${runsDone}/${depthRuns})`, depthRuns);
-          return r;
-        }),
-      );
-      const allTrials = parts.flatMap((p) => p.trials || []);
-      const floors = allTrials.map((t) => t.floor).sort((a, b) => a - b);
-      const mean = floors.length ? floors.reduce((a, b) => a + b, 0) / floors.length : 0;
-      const p50 = floors.length ? floors[Math.floor(floors.length / 2)] : 0;
-      const reach = (th) => (floors.length ? +(floors.filter((f) => f >= th).length / floors.length * 100).toFixed(1) : 0);
+      onProgress?.({ label: '糖果工厂推荐完成', runs: 0, total: 0 });
       return {
         mode: 'candy',
         fight: entry.key,
@@ -575,15 +539,19 @@ export class WasmPool {
         tierLabel: cfg.label,
         exclude: banned,
         excludeIds: banned.map((e) => e.id),
-        rank: 5,
+        rank: res.rank ?? 5,
         stable: false,
-        depth: +mean.toFixed(1),
-        median: p50,
-        reach: { f10: reach(10), f20: reach(20), f40: reach(40) },
-        n: floors.length,
-        team: bestTeam.map((e) => this._enrichMon(e.mon || e)),
+        depth: +Number(res.mean_floor || 0).toFixed(1),
+        median: res.p50 || 0,
+        reach: {
+          f10: +((res.reach_10 || 0) * 100).toFixed(1),
+          f20: +((res.reach_20 || 0) * 100).toFixed(1),
+          f40: +((res.reach_40 || 0) * 100).toFixed(1),
+        },
+        n: res.n || 0,
+        team: (res.team || []).map((e) => this._enrichMon(e.mon || e)),
         ladder: [],
-        totalRuns: runsDone,
+        totalRuns: res.total_runs || 0,
         elapsedMs: Math.round(performance.now() - t0),
       };
     }
@@ -1055,6 +1023,118 @@ export class WasmPool {
       stepsAvg: primary.stepsAvg,
       team: primary.team,
       totalRuns: res.total_runs || 0,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  /**
+   * Offline beatable scan: 60-run parity on each next-tier elite/league with a resolved event team.
+   * Optional ceiling target-ref for rows below BEATABLE_PCT.
+   */
+  async runBeatableScan(rows, {
+    shinyBonuses = null,
+    wantRef = false,
+    boxMons = [],
+    threshold = 0.25,
+    onProgress,
+  } = {}) {
+    const gen = this.gen;
+    const t0 = performance.now();
+    const results = [];
+    const total = rows.length * 60 + (wantRef ? rows.length : 0);
+    let done = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const entry = (this.fights || []).find((f) => f.key === row.key) || {
+        key: row.key,
+        kind: row.kind,
+        id: row.id,
+        reg: row.reg,
+        tier: row.tier,
+        chroma: row.chroma || 0,
+        team: row.teamKey,
+        title: row.title,
+        foe: row.id,
+      };
+      const fight = this.buildFightSpec(entry, shinyBonuses);
+      onProgress?.({
+        label: `可打过 ${i + 1}/${rows.length} · ${row.title}`,
+        runs: done,
+        total: Math.max(total, rows.length * 60),
+      });
+      const stats = await this.runFinalParallel(fight, row.team, 60, gen, (n) => {
+        done += n;
+        onProgress?.({
+          label: `可打过 ${i + 1}/${rows.length} · ${row.title}`,
+          runs: done,
+          total: Math.max(total, rows.length * 60),
+        });
+      });
+      const team = row.team.map((m) => this._enrichMon(m));
+      const beatable = stats.rate >= threshold;
+      let targetRef = null;
+      if (!beatable && wantRef && boxMons.length) {
+        onProgress?.({
+          label: `培养参考 · ${row.title}`,
+          runs: done,
+          total: Math.max(total, rows.length * 60),
+        });
+        const res = await this.call(
+          { op: 'search_target', fight, box_mons: boxMons, tier: 'parity' },
+          gen,
+        );
+        done += 1;
+        const lanes = res.lanes || [];
+        const ceiling =
+          lanes.find((l) => l.lane === 'ceiling') || lanes[lanes.length - 1] || null;
+        if (ceiling) {
+          const st = ceiling.stats || {};
+          const n = st.n || 0;
+          const wins = st.wins || 0;
+          const rate = st.rate != null ? st.rate : n ? wins / n : 0;
+          targetRef = {
+            lane: ceiling.lane,
+            label: ceiling.label || '培养参考·天花板',
+            gaps: ceiling.gaps || [],
+            team: (ceiling.team || []).map((e) => this._enrichMon(e.mon || e)),
+            wins,
+            n,
+            pct: +(rate * 100).toFixed(1),
+            prog: st.prog || 0,
+            stepsAvg: +Number(st.steps_avg || 0).toFixed(1),
+          };
+        }
+      }
+      results.push({
+        key: row.key,
+        kind: row.kind,
+        title: row.title,
+        subtitle: row.subtitle,
+        tier: row.tier,
+        teamKey: row.teamKey,
+        beatable,
+        threshold,
+        wins: stats.wins,
+        n: stats.n,
+        pct: stats.pct,
+        prog: stats.prog,
+        stepsAvg: stats.stepsAvg,
+        team,
+        targetRef,
+        gaps: row.gaps || [],
+      });
+    }
+    const totalRuns = results.reduce((s, r) => s + (r.n || 0), 0);
+    return {
+      mode: 'beatable',
+      fight: 'beatable:next-tier',
+      title: '可打过的精英传说 / 精英联盟',
+      kind: 'beatable',
+      threshold,
+      results,
+      beatable: results.filter((r) => r.beatable),
+      below: results.filter((r) => !r.beatable),
+      totalRuns,
       elapsedMs: Math.round(performance.now() - t0),
     };
   }

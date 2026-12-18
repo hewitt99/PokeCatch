@@ -65,7 +65,8 @@
    * runId must match WASM: `pcwr|under|<seed>`.
    *
    * Do NOT wrap in `Game.sandbox` — simulate nests its own sandbox and throws on re-entry.
-   * Temporarily align `G.S.trainer` so `awayDice` salt matches WASM `trainer_key`.
+   * Overlay trainer / regionDone / feats / badges onto live `G.S` so `Z()` (dex pool)
+   * and `awayDice` salt match the prepared save (and WASM `trainer_key` / dex_max).
    */
   async function trialUnderRun(f, state, seed, teamUids) {
     const N = PCWR.bridge.ns();
@@ -82,9 +83,22 @@
       return { floor: 0, wipe: true, steps: 0, err: '队伍不足' };
     }
 
-    const prevTrainer = G.S?.trainer;
+    const S = G.S;
+    const prev = S
+      ? {
+          trainer: S.trainer,
+          adv: S.adv,
+          feats: S.feats,
+          badges: S.badges,
+        }
+      : null;
     try {
-      if (state?.trainer) G.S.trainer = state.trainer;
+      if (S && state) {
+        if (state.trainer) S.trainer = state.trainer;
+        if (state.adv) S.adv = state.adv;
+        if (state.feats) S.feats = state.feats;
+        if (state.badges) S.badges = state.badges;
+      }
       const res = await U.simulate(mons, theme, start, runId);
       return {
         floor: Math.max(0, +res?.floors || 0),
@@ -95,7 +109,12 @@
     } catch (err) {
       return { floor: 0, wipe: true, steps: 0, err: String(err?.message || err) };
     } finally {
-      if (prevTrainer !== undefined) G.S.trainer = prevTrainer;
+      if (S && prev) {
+        S.trainer = prev.trainer;
+        S.adv = prev.adv;
+        S.feats = prev.feats;
+        S.badges = prev.badges;
+      }
     }
   }
 

@@ -9,7 +9,9 @@ const help = `用法：npm run engine -- [选项]
   --inspect --box box.txt      查看导入诊断和个体行号
   --fight zone:150             指定场次；默认读取当前目录的 box.txt（recommend 可免 box）
   --team 12,156,179            按行号、box行号或唯一的 #编号 指定顺序
-  --mode manual|search|target|recommend|multi|xp|substitute  有队伍默认手选，否则盒内推导；substitute(简写 sub) 做单槽位 R0–R5 平替试算
+  --mode manual|search|target|recommend|multi|xp|substitute|beatable  有队伍默认手选，否则盒内推导；substitute(简写 sub) 做单槽位 R0–R5 平替试算；beatable 扫下一档精英可打过（须 --save；缺 --box 时从存档 mons 生成）
+  --save save.json             beatable：完整游戏存档 JSON（可自动生成 BOX）
+  --ref                        beatable：未达 25% 时附带目标·天花板培养参考
   --slot 4                     substitute 模式要替换的槽位（1-based）
   --with '#306:shiny'          substitute 模式替换精灵（支持 id[:shiny]、#编号、#306-M 或 box行号）
   --ranks 0..5                 substitute 模式扫描等阶（默认 0..5，也支持 0,1,2）
@@ -17,7 +19,7 @@ const help = `用法：npm run engine -- [选项]
   --seeds 16                   xp 模式局数或种子列表（默认 16，即 200..215）
   --backend wasm|chromium      执行后端：默认 wasm（Rust WASM 多线程），可切 chromium 对照
   --tier parity|fast|deep      推演档位（wasm）：parity=60局 / fast=200局 / deep=1000局+深度搜索
-  --level real|max             原等级或满级（默认）；目标与推荐仅支持满级
+  --level real|max             原等级或满级（默认）；目标与推荐仅支持满级；beatable 默认 real
   --exclude 49316,72081        推荐模式禁用物种 id（该 id 的非异色+异色；不连带基种）
   --snapshot 文件.json         本地场次快照或手选条件
   --candy-type fire            糖果工厂日属性（离线必填；勿默认猜测）
@@ -42,11 +44,11 @@ function print(label, row) {
 
 async function main() {
   const { values: v } = parseArgs({ options: {
-    ...Object.fromEntries(['help','list','inspect','json'].map(key => [key, { type: 'boolean' }])),
-    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks','candy-type']
+    ...Object.fromEntries(['help','list','inspect','json','ref'].map(key => [key, { type: 'boolean' }])),
+    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks','candy-type','save']
       .map(key => [key, { type: 'string' }])),
   } });
-  if (v.help || !(v.fight || v.list || v.inspect)) return console.log(help);
+  if (v.help || !(v.fight || v.list || v.inspect || v.mode === 'beatable' || v.save)) return console.log(help);
   if (v.runs && v.runs !== '60') throw new Error('常规定稿固定 60 局，请改用 --extra 或 --tier fast|deep');
 
   const backend = (v.backend || 'wasm').toLowerCase();
@@ -63,22 +65,33 @@ async function main() {
       ? 'multi'
       : v.mode === 'sub' || v.mode === 'substitute'
         ? 'substitute'
-        : v.mode === 'recommend' || v.exclude
-          ? (v.mode || 'recommend')
-          : v.mode;
+        : v.mode === 'beatable' || (v.save && !v.fight)
+          ? 'beatable'
+          : v.mode === 'recommend' || v.exclude
+            ? (v.mode || 'recommend')
+            : v.mode;
+  if (mode === 'beatable' && backend !== 'wasm') {
+    throw new Error('beatable 模式仅支持 --backend wasm');
+  }
   const level = v.level === '100' ? 'max' : v.level;
 
   let text;
   if (!v.list) {
     if (v.box) {
       text = await readFile(v.box, 'utf8');
-    } else if ((mode === 'recommend' && backend === 'wasm') || mode === 'xp') {
+    } else if ((mode === 'recommend' && backend === 'wasm') || mode === 'xp' || mode === 'beatable') {
       text = undefined;
     } else if (mode === 'substitute') {
       text = await readFile('box.txt', 'utf8').catch(() => undefined);
     } else {
       text = await readFile('box.txt', 'utf8');
     }
+  }
+
+  let save;
+  if (mode === 'beatable') {
+    if (!v.save) throw new Error('beatable 需要 --save 完整存档 JSON');
+    save = JSON.parse(await readFile(v.save, 'utf8'));
   }
 
   const result = await request(action, {
@@ -89,9 +102,19 @@ async function main() {
     with: v.with,
     ranks: v.ranks,
     candyType: v['candy-type'],
-    team: v.team?.split(','), level: mode === 'recommend' || mode === 'multi' ? 'max' : (mode === 'xp' ? (level || 'real') : level),
+    team: v.team?.split(','),
+    level:
+      mode === 'recommend' || mode === 'multi'
+        ? 'max'
+        : mode === 'xp'
+          ? (level || 'real')
+          : mode === 'beatable'
+            ? (level || 'real')
+            : level,
     exclude: v.exclude,
     text,
+    save,
+    ref: !!v.ref,
     snapshot: v.snapshot && JSON.parse(await readFile(v.snapshot, 'utf8')),
   }, {
     signal: controller.signal,
@@ -115,6 +138,35 @@ async function main() {
   console.log(`${result.version.file} · BUILD ${result.version.build ?? '未知'} · SHA256 ${result.version.sha256} · [${backendTag}]`);
   if (v.list) {
     for (const f of result.fights) console.log(`${f.key}\t${f.title}${f.template ? ' · 有模板' : ''}`);
+    return;
+  }
+  if (result.mode === 'beatable') {
+    const ir = result.importReport || {};
+    console.log(
+      `${result.title} · ${result.when} · ${result.level} · 存档进度 ${ir.save?.eliteProgress ?? '?'} 传说 / ${ir.save?.leagueProgress ?? '?'} 联盟 · 专属队 ${ir.save?.eventTeamFights ?? '?'} · BOX ${result.imported} 只`,
+    );
+    console.log(
+      `下一档 ${result.catalog?.length || 0} 场 · 可扫 ${result.results?.length || 0} · 跳过 ${result.skipped?.length || 0} · 阈值 ${(result.threshold * 100).toFixed(0)}%`,
+    );
+    for (const row of result.beatable || []) {
+      const n = row.now;
+      console.log(
+        `✓ ${row.title}  ${n.wins}/${n.n} · ${n.pct}%  ${n.team.map((m) => m.name).join(' → ')}`,
+      );
+    }
+    for (const row of result.below || []) {
+      const n = row.now;
+      console.log(
+        `· ${row.title}  ${n.wins}/${n.n} · ${n.pct}%  ${n.team.map((m) => m.name).join(' → ')}`,
+      );
+      if (row.targetRef) {
+        print('  培养参考·天花板', row.targetRef);
+      }
+    }
+    for (const row of result.skipped || []) {
+      console.log(`跳过 ${row.title}  [${row.teamStatus}] ${(row.gaps || []).join('；') || row.teamSummary || ''}`);
+    }
+    console.log(result.warnings.join('\n'));
     return;
   }
   console.log(`${result.title || result.fight} · ${result.when} · ${result.level} · BOX ${result.imported} 只`);

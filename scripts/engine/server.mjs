@@ -19,6 +19,8 @@ const staticFiles = new Map([
 const sharedScripts = new Map([
   ['/js/box.mjs', [new URL('./box.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
   ['/js/substitute.mjs', [new URL('./substitute.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/js/save.mjs', [new URL('./save.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/js/beatable.mjs', [new URL('./beatable.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
 ]);
 
 async function body(req) {
@@ -27,7 +29,7 @@ async function body(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 5 * 1024 * 1024) throw new Error('导入文件过大（上限 5 MiB）');
+    if (size > 16 * 1024 * 1024) throw new Error('导入文件过大（上限 16 MiB）');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
