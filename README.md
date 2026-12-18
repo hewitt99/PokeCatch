@@ -103,6 +103,8 @@ npm test
 PCWR_OFFLINE_TEST=1 npm test
 ```
 
+向 GitHub HTTPS 推送若遇 `Empty reply` / `SSL_ERROR_SYSCALL`（尤其含 `pokecatch_wasm_bg.wasm`），见 [docs/git-push.md](docs/git-push.md)（优先 `http.version=HTTP/1.1` + 加大 `http.postBuffer`）。
+
 ### 真页手测清单
 
 1. 装扩展 → 出现「助手」按钮；面板可放大缩小并记住尺寸；`?` 打开面板内说明
@@ -129,7 +131,7 @@ extension/
   src/candy-run.js · underground-run.js · sim.js · train.js · target.js · recommend.js
   src/ui.js · ui-predict.js · cache.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
-docs/PRD.md · docs/node-cli.md   # 产品说明 · Node CLI（npm run engine）检索手册
+docs/PRD.md · docs/node-cli.md · docs/git-push.md   # 产品说明 · Node CLI · GitHub 推送备忘
 engine-wasm/    # Rust 战斗引擎与配队搜索（编译为 offline/wasm/pokecatch_wasm_bg.wasm）
 offline/        # 离线极简两栏网页（纯前端 Web Worker 并发池）
 scripts/wasm/   # game_data.json 数据提取器与 Playwright 逐种子对拍工具
