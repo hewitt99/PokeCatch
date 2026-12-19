@@ -40,6 +40,9 @@ test('yield gradient matches current underground loot table', { skip: !hasData }
       [324, null, 150],
     ],
   );
+  assert.equal(bands[0].mult, 1.2);
+  assert.equal(bands[2].mult, 1.32);
+  assert.equal(bands[4].mult, 1.56);
 });
 
 test('recommend respects unlocked start floors', { skip: !hasData }, () => {

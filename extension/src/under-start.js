@@ -196,7 +196,14 @@
       }
     }
     out.push({ from, to: null, start: prev || starts[0] || 1, open: true });
-    return out;
+    return out.map((band, i) => {
+      const mult = Math.round(lootMult(band.start, C) * 100) / 100;
+      let note = '按这趟能打到的层数选出发';
+      if (band.start === 1) note = '浅层掉落还值得捡，先从 1 层出发';
+      else if (band.open) note = '更深以后这一档会拉开';
+      else if (i > 0) note = `打到 ${band.from} 层起，改从 ${band.start} 层出发`;
+      return { ...band, mult, note };
+    });
   }
 
   function meanYield(summary, start, opts = {}) {
