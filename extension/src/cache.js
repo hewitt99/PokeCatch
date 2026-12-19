@@ -88,6 +88,7 @@
     try {
       const theme = fight.theme || fight.under_theme || '';
       const start = +fight.start || +fight.under_start || 1;
+      const starts = Array.isArray(fight.starts) ? fight.starts.join('.') : String(start);
       const best = +fight.best || +fight.under_best || 0;
       // Box ranks matter for depth / tips — include a short held-rank snapshot.
       let ranks = '';
@@ -102,7 +103,7 @@
           .filter(Boolean)
           .join(',');
       } catch {}
-      return `under:${theme}:${start}:${best}:${ranks}`;
+      return `under:${theme}:${start}:${starts}:${best}:${ranks}`;
     } catch {
       return 'under:0';
     }

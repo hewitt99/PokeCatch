@@ -218,6 +218,57 @@
     return null;
   }
 
+  const UNDER_RUNS = 40;
+
+  function underAdviceOpts(fight) {
+    return {
+      starts: fight?.starts,
+      best: fight?.best,
+    };
+  }
+
+  function adviseUnder(summary, fight) {
+    const floor = Math.max(1, Math.round(Number(summary?.mean_floor ?? summary?.meanFloor ?? 1)));
+    return PCWR.underStart?.adviseFromFloor
+      ? PCWR.underStart.adviseFromFloor(floor, underAdviceOpts(fight))
+      : { start: Math.max(1, Math.floor(+fight?.start || 1)), end: floor };
+  }
+
+  async function runUnderTrials(spec, inputs, start, job) {
+    const resp = await call({
+      op: 'underground_trials',
+      fight: { ...spec, under_start: Math.max(1, Math.floor(+start || 1)) },
+      team: inputs,
+      seeds: seq(1000, UNDER_RUNS),
+    });
+    if (job?.stop) throw new Error('stopped');
+    return resp;
+  }
+
+  /**
+   * Probe from floor 1, then re-sim at the yield-best unlocked start.
+   * One correction pass if the deeper start reaches a different gradient band.
+   */
+  async function planUnderDepth(fight, spec, inputs, job, onProgress, labelPrefix) {
+    onProgress({ runs: 0, total: UNDER_RUNS, label: `${labelPrefix}从 1 层探测期望层…` });
+    let start = 1;
+    let resp = await runUnderTrials(spec, inputs, 1, job);
+    let advice = adviseUnder(resp, fight);
+    if (advice.start !== start) {
+      start = advice.start;
+      onProgress({ runs: 0, total: UNDER_RUNS, label: `${labelPrefix}按建议从 ${start} 层推演…` });
+      resp = await runUnderTrials(spec, inputs, start, job);
+      advice = adviseUnder(resp, fight);
+      if (advice.start !== start) {
+        start = advice.start;
+        onProgress({ runs: 0, total: UNDER_RUNS, label: `${labelPrefix}改从 ${start} 层复核…` });
+        resp = await runUnderTrials(spec, inputs, start, job);
+        advice = adviseUnder(resp, fight);
+      }
+    }
+    return { resp, start, advice };
+  }
+
   function currentTeamInputs(fight, opts = {}) {
     const G = PCWR.bridge.ns().Game;
     const held = PCWR.team.heldUids(fight);
@@ -270,17 +321,12 @@
       }
 
       if (fight.kind === 'underground') {
-        const UNDER_RUNS = 40;
-        onProgress({ runs: 0, total: UNDER_RUNS, label: 'WASM 推演地下通道深度（40 跑）…' });
-        const resp = await call({
-          op: 'underground_trials',
-          fight: spec,
-          team: inputs,
-          seeds: seq(1000, UNDER_RUNS),
-        });
-        if (job.stop) throw new Error('stopped');
+        const planned = await planUnderDepth(fight, spec, inputs, job, onProgress, 'WASM 地下通道：');
         onProgress({ runs: UNDER_RUNS, total: UNDER_RUNS, label: '完成' });
-        return PCWR.wasmAdapter.underChanceToUi(fight, uids, resp);
+        return PCWR.wasmAdapter.underChanceToUi(fight, uids, planned.resp, {
+          start: planned.start,
+          startAdvice: planned.advice,
+        });
       }
 
       onProgress({ runs: 0, total: FINAL_RUNS, label: `WASM 胜率试跑（${FINAL_RUNS} 局）…` });
@@ -424,43 +470,73 @@
       }
 
       if (fight.kind === 'underground') {
-        const UNDER_RUNS = 40;
-        onProgress({ runs: 0, total: 2, label: 'WASM 评估当前地下通道阵容…' });
-        const nowUnder = inputs.length
-          ? await call({
-              op: 'underground_trials',
-              fight: spec,
-              team: inputs,
-              seeds: seq(1000, UNDER_RUNS),
-            })
-          : null;
-        if (job.stop) throw new Error('stopped');
-        onProgress({ runs: 1, total: 2, label: 'WASM 盒内推导地下通道阵容 / 练度…' });
-        const availResp = await call({
+        let nowPlan = null;
+        if (inputs.length) {
+          nowPlan = await planUnderDepth(fight, spec, inputs, job, onProgress, 'WASM 当前队：');
+        }
+        let searchStart = nowPlan?.advice?.start || adviseUnder({ mean_floor: fight.best || 1 }, fight).start;
+        onProgress({ runs: 1, total: 3, label: `WASM 盒内推导地下通道阵容（出发 ${searchStart}）…` });
+        let availResp = await call({
           op: 'search_box',
-          fight: spec,
+          fight: { ...spec, under_start: searchStart },
           box_mons: boxMons,
           current_team: currentEntries,
           tier: 'parity',
           force_max_level: true,
         });
         if (job.stop) throw new Error('stopped');
-        let finalResp = availResp;
-        const availUnder = availResp?.under_depth || null;
-        if (
-          nowUnder &&
-          (!availUnder || (nowUnder.mean_floor || 0) > (availUnder.mean_floor || 0))
-        ) {
+        let availAdvice = adviseUnder(availResp?.under_depth || { mean_floor: searchStart }, fight);
+        if (availAdvice.start !== searchStart) {
+          searchStart = availAdvice.start;
+          onProgress({ runs: 2, total: 3, label: `WASM 按建议出发 ${searchStart} 重推阵容…` });
+          availResp = await call({
+            op: 'search_box',
+            fight: { ...spec, under_start: searchStart },
+            box_mons: boxMons,
+            current_team: currentEntries,
+            tier: 'parity',
+            force_max_level: true,
+          });
+          if (job.stop) throw new Error('stopped');
+          availAdvice = adviseUnder(availResp?.under_depth || { mean_floor: searchStart }, fight);
+        }
+        let availStart = searchStart;
+        let availUnder = availResp?.under_depth || null;
+        if (availAdvice.start !== availStart && (availResp?.available?.team || []).length) {
+          availStart = availAdvice.start;
+          const availInputs = (availResp.available.team || []).map((e) => e.mon || e);
+          onProgress({ runs: 2, total: 3, label: `WASM 定稿队改从 ${availStart} 层复核深度…` });
+          availUnder = await runUnderTrials(spec, availInputs, availStart, job);
+          availAdvice = adviseUnder(availUnder, fight);
+        }
+        let finalResp = { ...availResp, under_depth: availUnder };
+        const nowUnder = nowPlan?.resp || null;
+        const yieldOf = (summary, start) => {
+          if (!summary) return 0;
+          const end = Math.max(start, Math.round(Number(summary.mean_floor ?? summary.meanFloor ?? start)));
+          return PCWR.underStart?.expectedYield
+            ? PCWR.underStart.expectedYield(start, end)
+            : end;
+        };
+        const nowYield = yieldOf(nowUnder, nowPlan?.start || 1);
+        const availYield = yieldOf(availUnder, availStart);
+        if (nowUnder && (!availUnder || nowYield > availYield)) {
           finalResp = {
             ...availResp,
             available: { team: currentEntries },
             under_depth: nowUnder,
             under_rank_tips: availResp?.under_rank_tips || [],
           };
+          availStart = nowPlan.start;
+          availAdvice = nowPlan.advice;
         }
-        onProgress({ runs: 2, total: 2, label: '完成' });
+        onProgress({ runs: 3, total: 3, label: '完成' });
         return PCWR.wasmAdapter.searchBoxToUi(fight, uids, finalResp, {
           nowUnder,
+          nowStart: nowPlan?.start,
+          nowAdvice: nowPlan?.advice,
+          availStart,
+          availAdvice,
         });
       }
 

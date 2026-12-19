@@ -1730,6 +1730,43 @@
     );
   }
 
+  function underStartHtml(fight, res, pane) {
+    if (fight?.kind !== 'underground' || fight.locked || !PCWR.underStart?.gradient) return '';
+    const opts = { starts: fight.starts, best: fight.best };
+    const row =
+      pane === 'avail' || pane === 'owned'
+        ? res?.available || res?.best || res?.now
+        : res?.now;
+    const advice = row?.startAdvice || res?.startAdvice || null;
+    const floor = row?.meanFloor != null ? Math.round(+row.meanFloor) : Math.max(0, +fight.best || 0);
+    const live = floor
+      ? PCWR.underStart.adviseFromFloor(floor, opts)
+      : { start: 1, end: 0, mult: PCWR.underStart.lootMult(1), gradient: PCWR.underStart.gradient(opts) };
+    const shown = advice || live;
+    const bands = shown.gradient || live.gradient || [];
+    const basis = row?.meanFloor != null ? `期望 ${row.meanFloor} 层` : fight.best ? `纪录 ${fight.best} 层` : '尚未计算';
+    const sim = row?.start != null ? ` · 本次按 ${row.start} 层出发推演` : '';
+    const lines = bands
+      .map((b) => {
+        const span = b.open || b.to == null ? `${b.from} 及以上` : b.from === b.to ? `${b.from}` : `${b.from}–${b.to}`;
+        const on = floor && floor >= b.from && (b.to == null || floor <= b.to);
+        const mark = on ? ' pcwr-under-on' : '';
+        return `<div class="pcwr-under-grad-row${mark}"><span>${esc(span)}</span><span>从 ${b.start} 层</span></div>`;
+      })
+      .join('');
+    return (
+      `<div class="pcwr-under-start">` +
+      `<div class="pcwr-row"><span class="pcwr-label">出发建议</span>` +
+      `<span class="pcwr-label">${esc(basis)} · 从 ${shown.start} 层出发 · ×${shown.mult ?? '—'}${esc(sim)}</span></div>` +
+      `<div class="pcwr-under-grad" role="table" aria-label="地下通道出发层收益梯度">` +
+      `<div class="pcwr-under-grad-row head"><span>打到</span><span>出发</span></div>` +
+      lines +
+      `</div>` +
+      `<div class="pcwr-row"><span class="pcwr-label">按晶洞折算加碎片估算；25 层无加成，期望收益低于 1 层。请在游戏里手动改出发层。</span></div>` +
+      `</div>`
+    );
+  }
+
   function depthHtml(label, row) {
     if (!row || row.meanFloor == null) return '';
     const reach = row.reach || {};
@@ -2202,6 +2239,7 @@
         prog +
         candyTypeBlock +
         teamPaneBody(fight, null, 'now') +
+        underStartHtml(fight, null, 'now') +
         actionsHtml(fight)
       );
     }
@@ -2271,6 +2309,7 @@
       cacheNoteHtml(fight.key) +
       panesBar(fight, res) +
       `<pcwr-pane-body>${teamPaneBody(fight, res, show)}</pcwr-pane-body>` +
+      underStartHtml(fight, res, show) +
       actionsHtml(fight)
     );
   }
