@@ -590,7 +590,7 @@
     const meanFloor = Number(summary?.mean_floor ?? summary?.meanFloor ?? 0);
     const r150 = Number(summary?.reach_150 ?? 0);
     const r200 = Number(summary?.reach_200 ?? 0);
-    return {
+    const row = {
       uids: [...teamUids],
       meanFloor: Math.round(meanFloor * 10) / 10,
       p50: Number(summary?.p50 ?? 0),
@@ -604,11 +604,19 @@
       away: teamUids.map((u) => away.get(u) || null),
       depth: Math.round(meanFloor * 10) / 10,
     };
+    if (opts.start != null) row.start = Math.max(1, Math.floor(+opts.start || 1));
+    if (opts.startAdvice) row.startAdvice = opts.startAdvice;
+    return row;
   }
 
   function underChanceToUi(fight, teamUids, wasmResp, opts = {}) {
     return {
-      now: mapUnderRow(teamUids, wasmResp, { awayMap: opts.awayMap }),
+      now: mapUnderRow(teamUids, wasmResp, {
+        awayMap: opts.awayMap,
+        start: opts.start,
+        startAdvice: opts.startAdvice,
+      }),
+      startAdvice: opts.startAdvice || null,
       rankTips: wasmResp?.under_rank_tips || opts.rankTips || [],
     };
   }
@@ -661,10 +669,18 @@
       const ud = wasmResp?.under_depth || null;
       const availUids = (wasmResp?.available?.team || []).map((e) => (e.mon || e).uid);
       const nowRow = opts.nowUnder
-        ? mapUnderRow(nowUids, opts.nowUnder, { awayMap: away })
+        ? mapUnderRow(nowUids, opts.nowUnder, {
+            awayMap: away,
+            start: opts.nowStart,
+            startAdvice: opts.nowAdvice,
+          })
         : null;
       const availRow = availUids.length
-        ? mapUnderRow(availUids, ud, { awayMap: away })
+        ? mapUnderRow(availUids, ud, {
+            awayMap: away,
+            start: opts.availStart,
+            startAdvice: opts.availAdvice,
+          })
         : nowRow;
       const sameAvail = !!(nowRow && availRow && sameTeamOrderless(nowRow.uids, availRow.uids));
       const rankTips = (wasmResp?.under_rank_tips || []).map((t) => ({
@@ -688,6 +704,7 @@
         same: sameAvail,
         ownedDiffers: false,
         rankTips,
+        startAdvice: opts.availAdvice || opts.nowAdvice || null,
       };
     }
 

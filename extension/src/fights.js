@@ -792,7 +792,8 @@
       best = 0;
     }
     const starts = typeof U.starts === 'function' ? U.starts() : [1];
-    const start = Math.max(...(starts?.length ? starts : [1]));
+    const startList = (starts?.length ? starts : [1]).map((x) => Math.floor(+x || 1));
+    const start = Math.max(...startList);
     let themeKey = null;
     try {
       themeKey = U.theme?.(0)?.key || C.THEMES[0].key;
@@ -808,6 +809,7 @@
         team: 'underground',
         theme: th.key,
         start,
+        starts: startList,
         best,
         types: th.types || [],
         off: false,
@@ -816,7 +818,7 @@
           gym: '地下通道',
           extra: [
             `主题 ${zh}`,
-            `出发 ${start}`,
+            `最高出发 ${start}`,
             best ? `纪录 ${best}` : '尚无纪录',
           ],
         }),

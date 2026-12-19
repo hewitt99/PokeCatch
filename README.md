@@ -76,7 +76,7 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 | 可打过 | 实时读存档：下一档精英传说 / 精英联盟专属队各 60 局，筛 ≥25% 可打过清单（真实等级） |
 | 传说 | 已解锁且未捕获的 legend zone / 精英传说 |
 | 联盟 | 剧情四天王/冠军 + 精英联盟 |
-| 活动 | **周二传说超级团体战**与天气窗**超级团体战**：胜率 / **找阵容**（盒内）/ **推荐**（全图鉴，可禁精灵重推）/ 目标（默认打开最便宜达标档，档签标胜率；高难周二不再死盯进阶 0%）；世界首领、今日闪光团体战；**糖果工厂**深度 / 找阵容；**地下通道**深度 / 找阵容 / 练度（期望层与晶洞期望，假想升等阶）。掉落看「超级石」 |
+| 活动 | **周二传说超级团体战**与天气窗**超级团体战**：胜率 / **找阵容**（盒内）/ **推荐**（全图鉴，可禁精灵重推）/ 目标（默认打开最便宜达标档，档签标胜率；高难周二不再死盯进阶 0%）；世界首领、今日闪光团体战；**糖果工厂**深度 / 找阵容；**地下通道**深度 / 找阵容 / 练度（期望层、晶洞期望、出发层收益梯度与建议出发层，假想升等阶）。掉落看「超级石」 |
 | 练级 | 读当前队伍，按整体经验效率推荐刷哪、带几只 |
 | 闪光 | 野外下一闪（摘要 KPI + 接下来最多 3 场，标自然/星桃）；化石批次也在本页 |
 | 超级石 | 野外 / 定点掉落与 ETA；超级团体战掉落。窗口内可「看胜率」跳活动 |
@@ -117,7 +117,7 @@ PCWR_OFFLINE_TEST=1 npm test
 5. 传说 / 练级：胜率与练级仍可用
 6. 活动：超级团体战天气窗内出现卡片；「胜率 / 找阵容 / 推荐 / 目标」用当前 6 人队（找阵容=盒内；推荐=全图鉴稳赢最低等阶）
 7. 活动：顶部 pill 可筛开放中 / 已捕获 / 糖果·今日×系 / 地下等；卡头标明日属性并可手动点选（同步不到或标错时改选，未选不可算）；糖果工厂「深度 / 找阵容」且不改真存档 `S.candy`
-8. 活动：已解锁地下通道时出现卡；「深度 / 阵容/练度」展示期望层、到达率、晶洞期望与假想升等阶建议；试跑前后 `S.under` 与探险次数不变
+8. 活动：已解锁地下通道时出现卡；「深度 / 阵容/练度」展示期望层、到达率、晶洞期望、出发层收益梯度与建议出发层，以及假想升等阶建议；试跑前后 `S.under` 与探险次数不变
 9. 活动：巴黎时区周二、卡洛斯已解锁时出现「传说超级团体战」卡；按当前步骤（捕捉 / 精英 / 异色）算「胜率 / 找阵容 / 推荐 / 目标」（`zone:` 队 + 精英规则），不算球概率。找阵容/目标按盒子不同练度搜，计算会明显变慢；0% 或报错时卡片上有进度和诊断原文
 10. 任意可挑战场次点「推荐」：等阶由低到高，稳赢最低档即停；结果 Tab 显示缺口；可按 `(id, 异色)` 精确禁精灵后「按禁用重推」
 11. 开启 `localStorage.setItem('pcwr-debug','1')` 刷新，控制台执行 `await window.__pcwrWasm.status()` 与 `await window.__pcwrWasm.dumpReport()`：确认 Worker 核数、BUILD 匹配且战斗/练级每条 RPC 均走 `pokecatch_wasm`、无沙箱回退、点击「停止」即时中断恢复
@@ -131,7 +131,7 @@ extension/
   content/early.js · boot.js · wasm-bridge.js (ISOLATED Worker 池 + BUILD 门禁)
   wasm/               # pokecatch_wasm.js · pokecatch_wasm_bg.wasm · game_data.json（npm run ext:wasm 同步）
   src/bridge.js · team.js · fights.js · wasm-adapter.js · wasm-host.js · wasm-worker.js
-  src/candy-run.js · underground-run.js · sim.js · train.js · target.js · recommend.js
+  src/candy-run.js · underground-run.js · under-start.js · sim.js · train.js · target.js · recommend.js
   src/ui.js · ui-predict.js · cache.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
 docs/PRD.md · docs/node-cli.md · docs/git-push.md   # 产品说明 · Node CLI · GitHub 推送备忘
