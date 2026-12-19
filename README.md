@@ -57,7 +57,7 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 2. 打开「开发者模式」
 3. 「加载已解压的扩展程序」→ 选择本仓库的 `extension/` 目录
 4. 打开或硬刷新 https://pokecatch-online.app/
-5. 顶栏「支持」旁点「助手」打开面板（面板可拖标题栏移动；默认约 1100×720、顶栏下方居中，对齐常见辅助插件宽板；长说明点 `?` 悬停查看）。主 Tab 顺序：可打过 → 闪光 → 收集（默认打开可打过）；传说·联盟·活动·练级·超级石仍在 DOM 中暂时隐藏。面板视觉对齐 [攻略站](https://eeeeeeeedison.github.io/pokecatch-online-guide/) 暗色珊瑚主题（冷灰蓝底 + 胜率 KPI；顶栏黄球 FAB 不变）。开合/选中有轻动效（系统「减少动态效果」时关闭）。活动筛选 / 日属性 / 徽标 / 面板壳·顶栏 Tab 为 light-DOM Web Component（`src/components.js`），样式仍走 `ui.css`
+5. 顶栏「支持」旁点「助手」打开面板（面板可拖标题栏移动；默认约 1100×720、顶栏下方居中，对齐常见辅助插件宽板；长说明点 `?` 悬停查看）。主 Tab 顺序：可打过 → 活动 → 闪光 → 收集（默认打开可打过）；传说·联盟·练级·超级石仍在 DOM 中暂时隐藏。活动页地下通道卡给出「打到 / 出发层 / 倍率 / 说明」对照表，方便选手动出发层。面板视觉对齐 [攻略站](https://eeeeeeeedison.github.io/pokecatch-online-guide/) 暗色珊瑚主题（冷灰蓝底 + 胜率 KPI；顶栏黄球 FAB 不变）。开合/选中有轻动效（系统「减少动态效果」时关闭）。活动筛选 / 日属性 / 徽标 / 面板壳·顶栏 Tab 为 light-DOM Web Component（`src/components.js`），样式仍走 `ui.css`
 
 改代码后：先在扩展页点**重新加载**，再对游戏页**硬刷新**（钩子在 `document_start`）。面板版本以标题栏 `v…` 为准，须与 `extension/manifest.json` 一致。
 

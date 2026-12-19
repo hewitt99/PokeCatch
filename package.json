@@ -1,6 +1,6 @@
 {
   "name": "pokecatch-win-rate",
-  "version": "2.2.28",
+  "version": "2.2.29",
   "private": true,
   "description": "PokeCatch 助手：胜率/练级与闪光、超级石、化石、全收集预测",
   "scripts": {

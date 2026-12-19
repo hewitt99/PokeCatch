@@ -23,7 +23,7 @@
     'dex',
   ]);
   /** Tabs shown in the panel; others stay in DOM but `hidden`. */
-  const VISIBLE_TABS = new Set(['beatable', 'shiny', 'dex']);
+  const VISIBLE_TABS = new Set(['beatable', 'event', 'shiny', 'dex']);
   const BEATABLE_FILTERS = [
     { id: 'ready', label: '可扫' },
     { id: 'gap', label: '缺员' },
@@ -948,6 +948,7 @@
           </pcwr-tab-bar>
           <pcwr-tab-bar primary aria-label="主功能">
             ${tab('beatable', '可打过')}
+            ${tab('event', '活动')}
             ${tab('shiny', '闪光')}
             ${tab('stones', '超级石')}
             ${tab('dex', '收集')}
@@ -1746,23 +1747,23 @@
     const bands = shown.gradient || live.gradient || [];
     const basis = row?.meanFloor != null ? `期望 ${row.meanFloor} 层` : fight.best ? `纪录 ${fight.best} 层` : '尚未计算';
     const sim = row?.start != null ? ` · 本次按 ${row.start} 层出发推演` : '';
+    const unlocked = new Set(PCWR.underStart.unlockedStarts?.(opts) || [1]);
     const lines = bands
       .map((b) => {
         const span = b.open || b.to == null ? `${b.from} 及以上` : b.from === b.to ? `${b.from}` : `${b.from}–${b.to}`;
         const on = floor && floor >= b.from && (b.to == null || floor <= b.to);
-        const mark = on ? ' pcwr-under-on' : '';
-        return `<div class="pcwr-under-grad-row${mark}"><span>${esc(span)}</span><span>从 ${b.start} 层</span></div>`;
+        const lock = unlocked.has(b.start) ? '' : ' · 未解锁';
+        return `<tr class="${on ? 'on' : ''}"><td>${esc(span)}</td><td>${b.start}</td><td>×${b.mult ?? '—'}</td><td>${esc((b.note || '') + lock)}</td></tr>`;
       })
       .join('');
     return (
       `<div class="pcwr-under-start">` +
       `<div class="pcwr-row"><span class="pcwr-label">出发建议</span>` +
       `<span class="pcwr-label">${esc(basis)} · 从 ${shown.start} 层出发 · ×${shown.mult ?? '—'}${esc(sim)}</span></div>` +
-      `<div class="pcwr-under-grad" role="table" aria-label="地下通道出发层收益梯度">` +
-      `<div class="pcwr-under-grad-row head"><span>打到</span><span>出发</span></div>` +
-      lines +
-      `</div>` +
-      `<div class="pcwr-row"><span class="pcwr-label">按晶洞折算加碎片估算；25 层无加成，期望收益低于 1 层。请在游戏里手动改出发层。</span></div>` +
+      `<table class="pcwr-under-table">` +
+      `<thead><tr><th>打到</th><th>出发层</th><th>倍率</th><th>说明</th></tr></thead>` +
+      `<tbody>${lines}</tbody></table>` +
+      `<div class="pcwr-row"><span class="pcwr-label">按这趟能打到的层数选出发。25 层无加成，不要选。请在游戏里手动改出发层。</span></div>` +
       `</div>`
     );
   }
