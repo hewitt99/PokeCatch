@@ -205,8 +205,36 @@
     return !!scanJob;
   }
 
+  /** Elite / league rank ceiling for a catalog row. Chroma (tier 6) uses R5. */
+  function rankCapFor(row) {
+    const tier = Math.floor(+row?.tier || +row?.fight?.tier || 0);
+    const maxRank = PCWR.bridge?.ns?.()?.CONFIG?.UNDERGROUND?.RANK_MAX ?? 5;
+    if (tier === 6) return Math.min(5, maxRank);
+    if (tier > 0) return Math.min(maxRank, tier);
+    return maxRank;
+  }
+
+  /** Build trial inputs. Default keeps live level/rank; flags raise only. */
+  function scanInputs(row, opts = {}) {
+    const G = PCWR.bridge.ns().Game;
+    const levelUp = !!opts.levelUp;
+    const rankUp = !!opts.rankUp;
+    const cap = rankCapFor(row);
+    return (row.uids || [])
+      .map((u) => G.getMon(u))
+      .filter(Boolean)
+      .map((m) => {
+        const input = PCWR.wasmAdapter.monToInput(m, { atCap: levelUp });
+        if (input && rankUp) input.rank = Math.max(input.rank || 0, cap);
+        return input;
+      })
+      .filter(Boolean);
+  }
+
   /**
-   * Sequential 60-run trials at real levels for each scannable row.
+   * Sequential 60-run trials for each scannable row.
+   * Default: real level and real rank. `levelUp` scans at max level;
+   * `rankUp` raises each mon to this fight's elite rank cap.
    */
   async function scanAll(opts = {}) {
     if (scanJob) throw new Error('已有可打过扫描在进行');
@@ -223,6 +251,8 @@
         beatable: [],
         below: [],
         skipped: prepared.skipped,
+        levelUp: !!opts.levelUp,
+        rankUp: !!opts.rankUp,
       };
     }
 
@@ -236,13 +266,7 @@
         if (job.stop) throw new Error('stopped');
         const row = rows[i];
         const fight = row.fight;
-        const G = PCWR.bridge.ns().Game;
-        const inputs = row.uids
-          .map((u) => G.getMon(u))
-          .filter(Boolean)
-          .map((m) =>
-            PCWR.wasmAdapter.monToInput(m, { atCap: false }),
-          );
+        const inputs = scanInputs(row, opts);
         if (!inputs.length) {
           results.push({
             key: row.key,
@@ -292,6 +316,8 @@
         status: 'ready',
         threshold: BEATABLE_PCT,
         runs: BEATABLE_RUNS,
+        levelUp: !!opts.levelUp,
+        rankUp: !!opts.rankUp,
         catalog: prepared.catalog,
         results,
         beatable: results.filter((r) => r.beatable),
@@ -310,6 +336,8 @@
     BEATABLE_SEED_START,
     isBeatable,
     listCatalog,
+    rankCapFor,
+    scanInputs,
     scanAll,
     stop,
     busy,

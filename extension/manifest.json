@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PokeCatch 助手",
-  "version": "2.2.29",
+  "version": "2.2.30",
   "description": "Poke'Catch 只读助手：胜率/练级、闪光、超级石、化石与全收集。",
   "icons": {
     "16": "icons/icon16.png",

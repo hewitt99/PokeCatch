@@ -111,6 +111,8 @@
     trainResult: null,
     /** Live-save «可打过» catalog filter + last scan payload */
     beatableFilter: 'ready',
+    beatableLevelUp: false,
+    beatableRankUp: false,
     beatableResult: null,
     /** { fp, at } for persisted 练级 plan */
     trainCacheMeta: null,
@@ -753,6 +755,8 @@
     if (pref?.beatableFilter && BEATABLE_FILTER_IDS.has(pref.beatableFilter)) {
       state.beatableFilter = pref.beatableFilter;
     }
+    if (typeof pref?.beatableLevelUp === 'boolean') state.beatableLevelUp = pref.beatableLevelUp;
+    if (typeof pref?.beatableRankUp === 'boolean') state.beatableRankUp = pref.beatableRankUp;
   }
 
   function saveUiPref() {
@@ -760,6 +764,8 @@
       tab: state.tab,
       eventFilter: state.eventFilter || 'all',
       beatableFilter: state.beatableFilter || 'ready',
+      beatableLevelUp: !!state.beatableLevelUp,
+      beatableRankUp: !!state.beatableRankUp,
     });
   }
 
@@ -1160,7 +1166,7 @@
       return;
     }
     const t = e.target.closest(
-      '[data-act],[data-tab],[data-event-filter],[data-beatable-filter],[data-calc],[data-best],[data-target],[data-recommend],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
+      '[data-act],[data-tab],[data-event-filter],[data-beatable-filter],[data-beatable-opt],[data-calc],[data-best],[data-target],[data-recommend],[data-pane],[data-tlane],[data-stone-pane],[data-recalc]',
     );
     if (!t) return;
     if (t.dataset.tab) {
@@ -1182,6 +1188,15 @@
         saveUiPref();
         render();
       }
+      return;
+    }
+    if (t.dataset.beatableOpt) {
+      if (PCWR.beatable?.busy?.() || t.hasAttribute('disabled')) return;
+      if (t.dataset.beatableOpt === 'level') state.beatableLevelUp = !state.beatableLevelUp;
+      if (t.dataset.beatableOpt === 'rank') state.beatableRankUp = !state.beatableRankUp;
+      state.beatableResult = null;
+      saveUiPref();
+      render();
       return;
     }
     if (t.dataset.eventFilter) {
@@ -2477,7 +2492,7 @@
     if (tab === 'train') return '练级推荐需要已解锁的剧情章节。';
     if (tab === 'beatable') return '当前没有下一档精英传说 / 精英联盟。';
     if (PREDICT_TABS.has(tab)) return '预测模块未加载。';
-    return '活动未开放：没有超级团体战天气窗口、世界首领未开启、糖果工厂未就绪，或今日团体战未解锁。掉落看「超级石」，胜率/深度在本页出现。';
+    return '地下通道未解锁（需森林徽章），或当前没有可展示的地下通道。';
   }
 
   function beatableStatusLabel(status) {
@@ -2511,6 +2526,24 @@
     const scanning = !!PCWR.beatable.busy?.() || state.progress?.key === '__beatable__';
     const res = state.beatableResult;
     const chip = PCWR.components?.chipHtml;
+    const levelOn = !!state.beatableLevelUp;
+    const rankOn = !!state.beatableRankUp;
+    const optChip = (id, label, on) =>
+      chip
+        ? chip({
+            label,
+            on,
+            disabled: scanning,
+            dataset: { 'beatable-opt': id },
+          })
+        : `<button type="button" class="pcwr-chip${on ? ' on' : ''}" data-beatable-opt="${id}" ${
+            scanning ? 'disabled' : ''
+          }>${label}</button>`;
+    const assumedLevel = res ? !!res.levelUp : levelOn;
+    const assumedRank = res ? !!res.rankUp : rankOn;
+    const levelNote = `${assumedLevel ? '满级' : '真实等级'} · ${
+      assumedRank ? '升至本档等阶上限' : '真实等阶'
+    }`;
     const pills = BEATABLE_FILTERS.map((f) =>
       chip
         ? chip({
@@ -2576,9 +2609,14 @@
     return `<div class="pcwr-predict">
       ${prog}
       <div class="pcwr-pred-h">存档可打过精英
-        <span class="pcwr-pred-meta">≥${pct}% · 各 ${runs} 局 · 真实等级 · 实时读存档</span>
+        <span class="pcwr-pred-meta">≥${pct}% · 各 ${runs} 局 · ${esc(levelNote)} · 实时读存档</span>
       </div>
       <div class="pcwr-row"><span class="pcwr-label">可扫</span><span class="pcwr-pct">${prep.scannable.length}</span> / ${prep.catalog.length} 场下一档</div>
+      <div class="pcwr-pills" role="group" aria-label="扫描假设">
+        ${optChip('level', '可以升级', levelOn)}
+        ${optChip('rank', '可以升阶', rankOn)}
+      </div>
+      <div class="pcwr-pred-meta">先勾选假设，再开始扫描。可以升级按满级；可以升阶把专属队升到该场精英等阶上限。都不勾则按当前等级和等阶。</div>
       <pcwr-actions class="pcwr-actions">
         ${
           scanning
@@ -2623,7 +2661,11 @@
       }
     };
     try {
-      const res = await PCWR.beatable.scanAll({ onProgress });
+      const res = await PCWR.beatable.scanAll({
+        onProgress,
+        levelUp: !!state.beatableLevelUp,
+        rankUp: !!state.beatableRankUp,
+      });
       state.beatableResult = res;
       state.progress = null;
       render();
@@ -2938,12 +2980,6 @@
       return;
     }
 
-    if (state.tab === 'event') {
-      kickRaidSync();
-      kickCandySync();
-      kickLegMegaSync();
-    }
-
     if (state.tab === 'train') {
       ensureTrainParty();
       body.innerHTML = banner + trainResultHtml();
@@ -2969,38 +3005,14 @@
         ? PCWR.fights.listZones()
         : state.tab === 'league'
           ? PCWR.fights.listLeague()
-          : PCWR.fights.listEvents();
-
-    if (state.tab === 'event' && PCWR.fights.raidsPending?.()) {
-      banner += `<div class="pcwr-banner">团体战今日首领尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
-    }
-    if (state.tab === 'event' && PCWR.fights.candyPending?.()) {
-      banner += `<div class="pcwr-banner">糖果工厂今日属性尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
-    }
-    if (state.tab === 'event' && PCWR.fights.legMegaPending?.()) {
-      banner += `<div class="pcwr-banner">传说超级团体战本周首领尚未同步，正在拉取…也可先打开游戏「活动」页。</div>`;
-    }
+          : PCWR.fights.listEvents().filter((f) => f.kind === 'underground');
 
     if (!fights.length) {
       body.innerHTML = banner + `<div class="pcwr-empty">${emptyMsg(state.tab)}</div>`;
       return;
     }
 
-    if (state.tab === 'event') {
-      const pills = eventPillsHtml(fights);
-      const filtered = fights.filter((f) =>
-        eventFilterMatch(f, state.eventFilter || 'all'),
-      );
-      let html = banner + pills;
-      if (!filtered.length) {
-        html += `<div class="pcwr-empty">当前筛选下没有活动</div>`;
-      } else {
-        html += filtered.map(fightCard).join('');
-      }
-      body.innerHTML = html;
-    } else {
-      body.innerHTML = banner + fights.map(fightCard).join('');
-    }
+    body.innerHTML = banner + fights.map(fightCard).join('');
 
     if (state.progress?.key) updateProgressRow();
   }

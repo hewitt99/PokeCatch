@@ -416,10 +416,10 @@
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
-/* Visible primary bar: 可打过 / 闪光 / 收集 (超级石 hidden → 3 cols). */
+/* Visible primary bar stays on one row: 可打过 / 活动 / 闪光 / 收集. */
 #pcwr-panel .pcwr-tabs.primary,
 #pcwr-panel pcwr-tab-bar.pcwr-tabs.primary {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 #pcwr-panel .pcwr-tabs.predict,
@@ -523,6 +523,11 @@
   display: block;
 }
 
+/* Author display rules would otherwise override the hidden attribute. */
+#pcwr-root [hidden] {
+  display: none !important;
+}
+
 #pcwr-root pcwr-actions,
 #pcwr-root pcwr-panes,
 #pcwr-root pcwr-subpanes {
@@ -576,6 +581,13 @@
   background: #d94834;
   border-color: #d94834;
   box-shadow: inset 0 -2px var(--pcwr-warn);
+}
+
+#pcwr-panel .pcwr-pills pcwr-chip[disabled],
+#pcwr-panel .pcwr-pills .pcwr-chip[disabled] {
+  opacity: 0.55;
+  cursor: default;
+  pointer-events: none;
 }
 
 #pcwr-panel .pcwr-fight {
