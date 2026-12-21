@@ -137,7 +137,7 @@ extension/
   src/candy-run.js · underground-run.js · under-start.js · sim.js · train.js · target.js · recommend.js
   src/ui.js · ui-predict.js · cache.js · shiny-dex-badge.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
-docs/PRD.md · docs/shiny-dex-badge.md · docs/node-cli.md · docs/git-push.md   # 产品说明 · 闪光图鉴标记 · Node CLI · GitHub 推送备忘
+docs/PRD.md · docs/shiny-dex-badge.md · docs/node-cli.md · docs/git-push.md · docs/underground-rules.md · docs/underground-expedition-picks.md   # 产品说明 · 闪光图鉴标记 · Node CLI · GitHub 推送备忘 · 地下规则 · 地下选人图表
 engine-wasm/    # Rust 战斗引擎与配队搜索（编译为 offline/wasm/pokecatch_wasm_bg.wasm）
 offline/        # 离线极简两栏网页（纯前端 Web Worker 并发池）
 scripts/wasm/   # game_data.json 数据提取器与 Playwright 逐种子对拍工具
