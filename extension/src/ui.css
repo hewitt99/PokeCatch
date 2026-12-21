@@ -1017,6 +1017,51 @@
   opacity: 0.45;
 }
 
+/* Family tile (or hero, if the card has no family row): gold ball = shiny dex. */
+.pcwr-shiny-dex {
+  box-sizing: border-box;
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #c8961a;
+  background: #2a2108;
+  box-shadow: 0 0 0 1px rgba(26, 20, 8, 0.55), 0 0 6px rgba(246, 196, 69, 0.35);
+  cursor: help;
+  line-height: 0;
+  pointer-events: auto;
+}
+
+.pcwr-shiny-dex svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.dexcard.v2 .dc-hero > .pcwr-shiny-dex {
+  top: 6px;
+  left: 6px;
+  width: 22px;
+  height: 22px;
+}
+
+.dexcard.v2 .dc-hero > .pcwr-shiny-dex svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Baby tiles already paint an egg in the top-left. */
+.dexcard.v2 .evo-chain .evo.egg > .pcwr-shiny-dex {
+  left: 22px;
+}
+
 #pcwr-mon-preview {
   position: fixed;
   z-index: 2147483646;

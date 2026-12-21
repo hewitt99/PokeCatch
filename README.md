@@ -82,6 +82,8 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 | 超级石 | 野外 / 定点掉落与 ETA；超级团体战掉落。窗口内可「看胜率」跳活动 |
 | 收集 | 分区图鉴收录缺口；达成后本区野外/化石异色 ×2 |
 
+点开队伍、电脑或图鉴里的精灵详情卡时，家族里每一张小卡各自显示：该种类曾经收录过闪光，小卡左上角会出现一枚金色精灵球。得到过一次就一直算，箱子里现在没有闪光也会显示。只见过、尚未得到的不显示。没有家族小卡时，球改在立绘左上角。
+
 胜率是默认 **60 局**蒙特卡洛，和别人截图差几个百分点是抽样抖动。
 
 「当前」= 游戏里这支队（含一键优化后）。「找阵容」= 盒内推导，不得弱于当前。「推荐」= 全图鉴假想满级（含 Mega / 异色 Mega，不计口味），等阶由低到高试探，找到定稿 60/60 稳赢的最低档即停，并列出相对当前盒子的缺口；结果可逐个禁用物种（含同基础种 Mega）后重推。「目标」是假想满级档，可能低于一键队。胜率 / 找阵容 / 目标 / 推荐计算时盒子按满级（默认 100）入算，面板格子仍显示真实等级。找阵容和目标按等阶、异色、口味分开搜当前盒子，组合更宽，计算会明显变慢。0% 时会写出平均进度；试跑抛错时目标档显示诊断原文。练级仍按真实等级。
@@ -114,6 +116,7 @@ PCWR_OFFLINE_TEST=1 npm test
 2. 闪光 / 超级石：与同档只读工具对照下一闪 / 下一颗剩余次数
 3. 闪光页：有探险计划时显示化石批次
 4. 收集：分区收录缺口与 ✨×2 文案
+4b. 打开一只已收录闪光的普通个体（例如闪光图鉴已有、箱子里只剩普通形态）：对应家族小卡左上角有金色精灵球；只见过闪光的种类没有这枚球。标题栏没有球
 5. 传说 / 练级：胜率与练级仍可用
 6. 面板 Tab 同一行：可打过 / 活动 / 闪光 / 收集
 7. 可打过：可勾选「可以升级」「可以升阶」后再扫描；各 60 局，≥25% 列入可打过
@@ -132,9 +135,9 @@ extension/
   wasm/               # pokecatch_wasm.js · pokecatch_wasm_bg.wasm · game_data.json（npm run ext:wasm 同步）
   src/bridge.js · team.js · fights.js · wasm-adapter.js · wasm-host.js · wasm-worker.js
   src/candy-run.js · underground-run.js · under-start.js · sim.js · train.js · target.js · recommend.js
-  src/ui.js · ui-predict.js · cache.js
+  src/ui.js · ui-predict.js · cache.js · shiny-dex-badge.js
   src/predict/   # rng · shiny · mega-stones · capture · fossils
-docs/PRD.md · docs/node-cli.md · docs/git-push.md   # 产品说明 · Node CLI · GitHub 推送备忘
+docs/PRD.md · docs/shiny-dex-badge.md · docs/node-cli.md · docs/git-push.md   # 产品说明 · 闪光图鉴标记 · Node CLI · GitHub 推送备忘
 engine-wasm/    # Rust 战斗引擎与配队搜索（编译为 offline/wasm/pokecatch_wasm_bg.wasm）
 offline/        # 离线极简两栏网页（纯前端 Web Worker 并发池）
 scripts/wasm/   # game_data.json 数据提取器与 Playwright 逐种子对拍工具

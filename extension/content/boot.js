@@ -11,6 +11,9 @@
 
   function start() {
     PCWR.ui.render();
+    try {
+      PCWR.shinyDexBadge?.start?.();
+    } catch {}
     PCWR.bridge.exposeDebug({ started: true });
     PCWR.wasmHost?.exposeDebug?.();
     // Keep fab alive across SPA route swaps; refresh open panel when idle.
@@ -44,5 +47,8 @@
   // Show fab immediately while waiting
   try {
     PCWR.ui.render();
+  } catch (_) {}
+  try {
+    PCWR.shinyDexBadge?.start?.();
   } catch (_) {}
 })();

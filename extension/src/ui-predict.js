@@ -348,7 +348,7 @@
       <div class="pcwr-pred-card"><b>下一闪 / 下一石</b>
         <div class="pcwr-pred-meta">闪光含野外与化石。超级石分野外与超级团体战；时段未到会显示大约几小时后。无固定道路的石（如班基拉斯）任意处打赢目标精灵即计次。</div></div>
       <div class="pcwr-pred-card"><b>图鉴</b>
-        <div class="pcwr-pred-meta">收集看图鉴收录（进化过即算），与游戏 ✨×2 一致；达成后仅本区野外/化石异色 ×2。</div></div>
+        <div class="pcwr-pred-meta">收集看图鉴收录（进化过即算），与游戏 ✨×2 一致；达成后仅本区野外/化石异色 ×2。点开精灵详情卡时，已收录闪光的家族小卡会在左上角显示金色精灵球。</div></div>
       <div class="pcwr-pred-meta">拖标题栏移动面板；尺寸固定。点精灵格复制中文名。工具栏图标打开说明（无后台脚本）；助手在顶栏「支持」按钮旁边。</div>
     </div>`;
   }
