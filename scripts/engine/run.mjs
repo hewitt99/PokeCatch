@@ -2,6 +2,8 @@ import { parseArgs } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createService } from './service.mjs';
 import { createWasmService } from './wasm-service.mjs';
+import { formatSaveSummary, summarizeSaveFile } from './save-view.mjs';
+import { formatTasteReport, predictTasteFromFile } from './taste.mjs';
 
 const help = `用法：npm run engine -- [选项]
   手册：docs/node-cli.md（模式 / 场次键 / 快照 / BOX / 排障）
@@ -9,8 +11,10 @@ const help = `用法：npm run engine -- [选项]
   --inspect --box box.txt      查看导入诊断和个体行号
   --fight zone:150             指定场次；默认读取当前目录的 box.txt（recommend 可免 box）
   --team 12,156,179            按行号、box行号或唯一的 #编号 指定顺序
-  --mode manual|search|target|recommend|multi|xp|substitute|beatable  有队伍默认手选，否则盒内推导；substitute(简写 sub) 做单槽位 R0–R5 平替试算；beatable 扫下一档精英可打过（须 --save；缺 --box 时从存档 mons 生成）
-  --save save.json             beatable：完整游戏存档 JSON（可自动生成 BOX）
+  --mode manual|search|target|recommend|multi|xp|substitute|beatable|taste|summary  有队伍默认手选，否则盒内推导；substitute(简写 sub) 做单槽位 R0–R5 平替试算；beatable 扫下一档精英可打过（须 --save；缺 --box 时从存档 mons 生成）；taste 预测一只精灵接下来的彩虹口味（须 --save --mon）；summary 把完整存档收成结构化摘要（须 --save，不跑战斗）
+  --save save.json             beatable / taste / summary：完整游戏存档 JSON（beatable 可自动生成 BOX）
+  --mon uid|#25|名字           taste / summary：哪一只。同名多只时改用 uid
+  --draws 100                  taste：往前预测几次彩虹（默认 100，最多 10000）
   --ref                        beatable：未达 25% 时附带目标·天花板培养参考
   --slot 4                     substitute 模式要替换的槽位（1-based）
   --with '#306:shiny'          substitute 模式替换精灵（支持 id[:shiny]、#编号、#306-M 或 box行号）
@@ -45,10 +49,10 @@ function print(label, row) {
 async function main() {
   const { values: v } = parseArgs({ options: {
     ...Object.fromEntries(['help','list','inspect','json','ref'].map(key => [key, { type: 'boolean' }])),
-    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks','candy-type','save']
+    ...Object.fromEntries(['box','fight','team','level','mode','snapshot','when','version','extra','runs','out','exclude','backend','tier','seeds','themes','slot','with','ranks','candy-type','save','mon','draws']
       .map(key => [key, { type: 'string' }])),
   } });
-  if (v.help || !(v.fight || v.list || v.inspect || v.mode === 'beatable' || v.save)) return console.log(help);
+  if (v.help || !(v.fight || v.list || v.inspect || v.mode === 'beatable' || v.mode === 'taste' || v.mode === 'summary' || v.save)) return console.log(help);
   if (v.runs && v.runs !== '60') throw new Error('常规定稿固定 60 局，请改用 --extra 或 --tier fast|deep');
 
   const backend = (v.backend || 'wasm').toLowerCase();
@@ -58,18 +62,43 @@ async function main() {
 
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort(new Error('已取消')));
+  const mode =
+    v.mode === 'taste'
+      ? 'taste'
+      : v.mode === 'summary'
+        ? 'summary'
+      : v.fight === 'underground:multi' || v.mode === 'multi' || v.mode === 'underground-multi'
+        ? 'multi'
+        : v.mode === 'sub' || v.mode === 'substitute'
+          ? 'substitute'
+          : v.mode === 'beatable' || (v.save && !v.fight)
+            ? 'beatable'
+            : v.mode === 'recommend' || v.exclude
+              ? (v.mode || 'recommend')
+              : v.mode;
+  if (mode === 'taste') {
+    if (!v.save) throw new Error('taste 需要 --save 完整存档 JSON');
+    if (!v.mon) throw new Error('taste 需要 --mon（uid、编号或唯一名字）');
+    const result = await predictTasteFromFile(v.save, { mon: v.mon, draws: v.draws });
+    if (v.out) {
+      await writeFile(v.out, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+      return console.error(`已导出 ${v.out}`);
+    }
+    if (v.json) return console.log(JSON.stringify(result, null, 2));
+    return console.log(formatTasteReport(result));
+  }
+  if (mode === 'summary') {
+    if (!v.save) throw new Error('summary 需要 --save 完整存档 JSON');
+    const result = await summarizeSaveFile(v.save, { mon: v.mon });
+    if (v.out) {
+      await writeFile(v.out, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+      return console.error(`已导出 ${v.out}`);
+    }
+    if (v.json) return console.log(JSON.stringify(result, null, 2));
+    return console.log(formatSaveSummary(result));
+  }
   const request = backend === 'chromium' ? createService() : createWasmService();
   const action = v.list ? 'info' : v.inspect ? 'import' : 'run';
-  const mode =
-    v.fight === 'underground:multi' || v.mode === 'multi' || v.mode === 'underground-multi'
-      ? 'multi'
-      : v.mode === 'sub' || v.mode === 'substitute'
-        ? 'substitute'
-        : v.mode === 'beatable' || (v.save && !v.fight)
-          ? 'beatable'
-          : v.mode === 'recommend' || v.exclude
-            ? (v.mode || 'recommend')
-            : v.mode;
   if (mode === 'beatable' && backend !== 'wasm') {
     throw new Error('beatable 模式仅支持 --backend wasm');
   }

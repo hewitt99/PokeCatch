@@ -19,7 +19,7 @@ Chrome 扩展：在 [Poke'Catch](https://pokecatch-online.app/) 上做**只读**
 
 完整选项 / 模式 / 场次键 / 快照与排障见 **[docs/node-cli.md](docs/node-cli.md)**（`npm run engine -- --help`）。AI 代跑或改 `scripts/engine` 时优先查该文档。
 
-CLI 默认走 Rust WASM 多线程后端（`--backend wasm`，可用 `--backend chromium` 回退原生 Playwright 引擎对照），支持 `--tier parity|fast|deep`（60 / 200 / 1000 局），保留完整 `box.txt` 导入、手选试跑（`manual`）、盒内推导（`search`）、推荐阵容（`recommend`，免 `--box` 也可直接跑）与目标四档（`target`）。
+CLI 默认走 Rust WASM 多线程后端（`--backend wasm`，可用 `--backend chromium` 回退原生 Playwright 引擎对照），支持 `--tier parity|fast|deep`（60 / 200 / 1000 局），保留完整 `box.txt` 导入、手选试跑（`manual`）、盒内推导（`search`）、推荐阵容（`recommend`，免 `--box` 也可直接跑）与目标四档（`target`）。`--mode taste --save … --mon …` 用完整存档预测一只精灵接下来的彩虹口味，默认 100 次。`--mode summary --save …` 把完整存档收成结构化摘要，只保留训练家、队伍、口味和活动进度。
 
 CLI 的 `source: "manual"` 是假设，不是实时周历。真实快照用 `source: "snapshot"`，绑定场次 `key`、版本 `version`、巴黎时区 `Europe/Paris`、`when` 及半开区间 `validFrom` 至 `validUntil`；时间用毫秒或带时区 ISO。手选时间不能与快照冲突。可另加 `away: ["box12"]` 和 `taste: {"box7": 12}`（有增减属性的个体，原生强度 0–25，不含 0）。
 
@@ -41,6 +41,8 @@ npm run engine -- --fight zone:150 --mode recommend --tier deep
 npm run engine -- --fight underground:multi --themes flooded,volcanic,crystal,dark --mode multi --tier parity --box box.txt --json
 npm run engine -- --mode beatable --save save.json
 npm run engine -- --mode beatable --save save.json --box box.txt --ref --json
+npm run engine -- --mode taste --save save.json --mon <uid> --draws 100
+npm run engine -- --mode summary --save save.json --json
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
 npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --seeds 16 --json
 ```

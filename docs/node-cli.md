@@ -24,6 +24,8 @@ npm run engine -- --help
 | 地下多通道互斥配队 | ✅ | `--fight underground:multi` |
 | 单槽位平替 R0–R5 | ✅ | `--mode substitute`（简写 `sub`） |
 | 存档扫可打过精英（≥25%） | ✅ | `--mode beatable --save …`（缺 BOX 时从存档 mons 生成；可选 `--box` / `--ref`） |
+| 一只精灵的彩虹口味 | ✅ | `--mode taste --save … --mon …`（默认往前 100 次；不跑战斗） |
+| 完整存档结构化摘要 | ✅ | `--mode summary --save …`（去掉图鉴、赌场等大块字段；不跑战斗） |
 | 对照原生 Playwright 沙箱 | ✅ | `--backend chromium` |
 | 真页面板 / 闪光超级石预测 | ❌ | 用 Chrome 扩展 |
 | 图形化两栏 UI | ❌ | `npm run offline` |
@@ -34,7 +36,7 @@ npm run engine -- --help
 
 ## 2. 动作三选一
 
-必须带 `--list`、`--inspect`、`--fight`，或 `--mode beatable`（配合 `--save`）之一，否则打印帮助。
+必须带 `--list`、`--inspect`、`--fight`，`--mode beatable`、`--mode taste` 或 `--mode summary`（都要配合 `--save`）之一，否则打印帮助。
 
 | 动作 | 标志 | 行为 |
 | --- | --- | --- |
@@ -42,6 +44,8 @@ npm run engine -- --help
 | 导入诊断 | `--inspect --box …` | BOX 成功/拒绝行、行号、`uid`（`box{行号}`） |
 | 推演 | `--fight <key>` | 按 `--mode` 结算；默认读 cwd 的 `box.txt` |
 | 可打过扫 | `--mode beatable --save …` | 下一档精英/联盟批量 60 局；缺 `--box` 时从存档生成盒子 |
+| 彩虹口味 | `--mode taste --save … --mon …` | 按这只的 `uid` 与 `td` 预测后续彩虹的讨厌/喜欢口味 |
+| 存档摘要 | `--mode summary --save …` | 训练家、队伍、有口味/`td` 的个体、彩虹与方块数量、活动进度 |
 
 ---
 
@@ -52,8 +56,10 @@ npm run engine -- --help
 | `--box <path>` | string | BOX 文件；多数模式默认 `box.txt` |
 | `--fight <key>` | string | 场次键（见 §5） |
 | `--team <tokens>` | string | 逗号分隔队员（见 §6） |
-| `--mode <m>` | string | `manual` / `search` / `target` / `recommend` / `multi` / `xp` / `substitute`（`sub`） / `beatable` |
-| `--save <json>` | string | beatable：完整游戏存档 JSON（与 `--box` 双导入） |
+| `--mode <m>` | string | `manual` / `search` / `target` / `recommend` / `multi` / `xp` / `substitute`（`sub`） / `beatable` / `taste` / `summary` |
+| `--save <json>` | string | beatable / taste / summary：完整游戏存档 JSON。beatable 可与 `--box` 双导入 |
+| `--mon <uid\|#id\|名字>` | string | taste / summary：哪一只。同名或多只同编号时改用 uid |
+| `--draws <n>` | string | taste：往前预测几次彩虹。默认 100，范围 1..10000 |
 | `--ref` | bool | beatable：未达 25% 时附带目标·天花板培养参考 |
 | `--level real\|max` | string | 入算等级；默认 `max`。`recommend`/`target`/`multi` 强制满级；`xp` / `beatable` 默认 `real` |
 | `--tier parity\|fast\|deep` | string | wasm 档：60 / 200 / 1000 局（+ deep 搜索）。缺省：`manual`→parity，其它→fast |
@@ -79,7 +85,7 @@ npm run engine -- --help
 
 ## 4. 模式
 
-未写 `--mode` 时：有 `--team` → `manual`，否则 → `search`。  
+未写 `--mode` 时：有 `--team` → `manual`，否则 → `search`。只给 `--save`、不写 `--mode taste` 或 `--mode summary` 时，仍走 `beatable`。  
 `--fight underground:multi` 或 `--mode multi|underground-multi` → `multi`。  
 有 `--exclude` 且未写其它模式 → 倾向 `recommend`。
 
@@ -93,6 +99,25 @@ npm run engine -- --help
 | `xp` | 可免（可用内联队） | 建议有 | 默认 real | 练级 XP / 步 / 胜率 |
 | `substitute` | 可选（有内联队时可免） | 建议有基准队 | real/max | 单槽 R0–R5 平替；需 `--slot` + `--with` |
 | `beatable` | 可选（缺则从存档生成） | 否 | 默认 real | 下一档精英/联盟专属队各 60 局；≥25% 可打过；可选 `--ref` 天花板 |
+| `taste` | 否（要 `--save`） | 否 | — | 一只精灵接下来的彩虹讨厌/喜欢口味；默认 100 次 |
+| `summary` | 否（要 `--save`） | 否 | — | 结构化存档摘要；不跑战斗 |
+
+### taste 约束
+
+- 必须显式 `--mode taste`。只给 `--save` 仍走 beatable。
+- `--save` 必须是完整存档：`trainer.since`、`trainer.id`，且个体保留 `taste` / `td`。游戏存档线格式 `fmt: 2` 会先展开。
+- 精简快照若剥掉口味字段，直接拒绝，不把缺失的 `td` 当成 0。
+- 每次彩虹吃两次 `fixedRoll`，键为 `since:id|taste|uid:td|draw`。`td` 按只计数。
+- 假设后续彩虹都喂给 `--mon` 这一只。喂彩色方块、喂别的精灵，都不改这只的序列。
+- 不启动战斗后端。
+
+### summary 约束
+
+- 必须显式 `--mode summary`。只给 `--save` 仍走 beatable。
+- 输出训练家、金钱、队伍、寄养、有 `taste` / `td` 的个体、彩虹与五色方块数量、冒险/糖果/大块头/塔/地下进度。
+- 不输出 `dex`、`seen`、`pcOrder`、赌场台面。可选 `--mon` 再附带这一只。
+- `--json` 给后续对话用；不要把完整个人存档贴进仓库。
+- 不启动战斗后端。游戏存档线格式 `fmt: 2` 会先展开。
 
 ### beatable 约束
 
@@ -248,6 +273,14 @@ npm run engine -- --fight underground:multi --themes flooded,volcanic,crystal,da
 npm run engine -- --mode beatable --save save.json
 npm run engine -- --mode beatable --save save.json --box box.txt --ref --json --out /tmp/pokecatch-beatable.json
 
+# 彩虹口味（完整存档须保留 taste 与 td；默认预测接下来 100 次）
+npm run engine -- --mode taste --save save.json --mon <uid>
+npm run engine -- --mode taste --save save.json --mon <uid> --draws 100 --json
+
+# 存档摘要（结构化，不含图鉴等大块字段）
+npm run engine -- --mode summary --save save.json
+npm run engine -- --mode summary --save save.json --json
+
 # 周二传说 + 快照
 npm run engine -- --fight legmega:73821:7 --snapshot /tmp/kyogre.json --mode search
 
@@ -282,6 +315,8 @@ npm run engine -- --fight zone:150 --team 12,156,179 --backend chromium --json
 | `scripts/engine/scenarios.mjs` | 场次目录与快照校验辅助 |
 | `scripts/engine/substitute.mjs` | 平替校验与 R0–R5 汇总 |
 | `scripts/engine/save.mjs` | 完整存档 JSON 解析（elite / eliteLeague / eventTeams） |
+| `scripts/engine/taste.mjs` | 彩虹口味：按训练家、uid、td 预测后续抽取 |
+| `scripts/engine/save-view.mjs` | 完整存档的结构化摘要 |
 | `scripts/engine/beatable.mjs` | 下一档目录、BOX 对齐、可打过阈值 |
 | `scripts/engine/runtime.mjs` | Playwright 断网启动 `dist/` |
 | `scripts/engine/adapter.mjs` | 快照适配 |
@@ -316,4 +351,5 @@ npm run engine -- --fight zone:150 --team 12,156,179 --backend chromium --json
 | 糖果报错缺 type | `--candy-type` 或快照 |
 | 快照拒绝 | `validFrom`/`validUntil`/`when`/巴黎时区/`key`/`version` |
 | `--out` 失败 | 目标已存在（故意不覆盖） |
+| 口味预测拒绝存档 | 完整存档要有 `trainer.since` / `trainer.id`，以及个体上的 `taste` / `td`。精简快照不能当成 td=0 |
 | 想改局数被拒 | 用 `--tier` / `--extra`，勿 `--runs` |
