@@ -3,6 +3,7 @@
  * Species ids are resolved against the loaded game_data.json (forms_tags + pokemon).
  */
 import { parseBoxDocument } from '/js/box.mjs';
+import { applyBoxRowBattleFields, poolEntryFromRow } from '/js/pool.mjs';
 
 export function resolveSpeciesId(gameData, code) {
   const m = /^#(\d+)(?:-([a-z0-9]+))?$/i.exec(String(code || '').trim());
@@ -43,6 +44,7 @@ export function importBoxWithData(gameData, text) {
       doc.warnings.push(`第 ${row.line} 行 ${row.code} 名称不一致，按编号计算`);
     }
     names.set(row.id, row.name);
+    applyBoxRowBattleFields(gameData, row, doc);
     return true;
   });
   return doc;
@@ -56,16 +58,7 @@ export function importBoxWithData(gameData, text) {
 export function rowsToPoolEntries(rows, opts = {}) {
   const maxLevel = opts.maxLevel !== false;
   const maxLv = opts.maxLv || 100;
-  return (rows || []).map((row) => ({
-    uid: row.uid,
-    id: row.id,
-    level: maxLevel ? maxLv : row.level,
-    rank: row.rank || 0,
-    shiny: !!row.shiny,
-    taste: null,
-    ban: [],
-    away: false,
-  }));
+  return (rows || []).map((row) => poolEntryFromRow(row, { maxLevel, maxLv }));
 }
 
 /** Variant display tag: 异色 | Mega | 异色Mega | '' */

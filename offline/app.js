@@ -15,7 +15,7 @@ import {
   buildQuickCandidates,
   findOwnedRank,
 } from '/js/substitute.mjs';
-import { parseSaveDocument, boxDocFromSave } from '/js/save.mjs';
+import { parseSaveDocument, boxDocFromSave, shinyDexBonuses } from '/js/save.mjs';
 import {
   BEATABLE_PCT,
   BEATABLE_RUNS,
@@ -269,6 +269,21 @@ function hasBox() {
   return !!(state.boxDoc && state.boxDoc.rows?.length);
 }
 
+function needBoxHint() {
+  if (hasBox()) {
+    return state.boxSource === 'save' ? '当前盒子来自存档。' : '当前盒子来自导入的 BOX。';
+  }
+  if (hasSave()) return '存档还没有生成盒子，请检查存档或导入 BOX。';
+  return '请先导入存档（会自动生成盒子）或导入 BOX。';
+}
+
+function clearRunError() {
+  const el = $('runError');
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = '';
+}
+
 const REGION_ZH = {
   关都: 'kanto',
   城都: 'johto',
@@ -280,7 +295,13 @@ const REGION_ZH = {
 
 function boxShinyBonuses() {
   const out = {};
-  for (const b of state.boxDoc?.bonuses || []) {
+  const rows =
+    state.boxDoc?.bonuses?.length
+      ? state.boxDoc.bonuses
+      : state.saveDoc && state.pool.gameData
+        ? shinyDexBonuses(state.saveDoc, state.pool.gameData)
+        : [];
+  for (const b of rows) {
     const rk = REGION_ZH[b.region];
     if (rk && Number.isFinite(b.bonus)) out[rk] = b.bonus;
   }
@@ -334,6 +355,7 @@ function renderKinds() {
     btn.addEventListener('click', () => {
       state.selectedKind = k;
       if (k === 'beatable') state.mode = 'beatable';
+      clearRunError();
       renderKinds();
       renderFightOptions();
       renderUnderPanel();
@@ -432,7 +454,8 @@ function renderFightOptions() {
     opt.textContent = f.title || f.key;
     sel.appendChild(opt);
   }
-  $('fightCount').textContent = `${state.filteredFights.length} 场`;
+  $('fightCount').textContent =
+    state.selectedKind === 'beatable' ? '下一档' : `${state.filteredFights.length} 场`;
   if (!state.filteredFights.length) {
     state.selectedFightKey = null;
     renderSpotlight();
@@ -540,7 +563,7 @@ function modeHintText(mode, kind, fight) {
     return `按当前存档扫下一档精英传说 / 精英联盟专属队；${src}。结果在右侧按可打过 / 未达标查看。`;
   }
   if (mode === 'multi') {
-    return '多通道配队：按勾选主题拆出互斥 3 人队，优先传说晶洞期望合计；离线未核实当日已用/外出。需先导入 BOX。';
+    return `多通道配队：按勾选主题拆出互斥 3 人队，优先传说晶洞期望合计；离线未核实当日已用/外出。${needBoxHint()}`;
   }
   if (mode === 'recommend') {
     if (effective === 'underground') {
@@ -559,20 +582,20 @@ function modeHintText(mode, kind, fight) {
   }
   if (mode === 'search') {
     if (effective === 'underground') {
-      return '地下通道盒内配对：探针筛选 → 深度 MC；并给出假想升一阶的练度建议（传说宝石需自备）。需先导入 BOX。';
+      return `地下通道盒内配对：探针筛选 → 深度 MC；并给出假想升一阶的练度建议（传说宝石需自备）。${needBoxHint()}`;
     }
     if (effective === 'candy') {
       const day = fight?.typeDay || candyTypeDay(effectiveCandyType());
       return day
-        ? `糖果工厂盒内阵容（${day}）：敌方为该属性；己方不限、优先克制。探针筛选 → 深度 MC。需先导入 BOX。`
-        : '糖果工厂盒内阵容：请先点选今日敌方属性，再导入 BOX 后推演。';
+        ? `糖果工厂盒内阵容（${day}）：敌方为该属性；己方不限、优先克制。探针筛选 → 深度 MC。${needBoxHint()}`
+        : `糖果工厂盒内阵容：请先点选今日敌方属性。${needBoxHint()}`;
     }
     if (effective === 'wb' && phase === 'shield') {
-      return '护盾盒内伤害：只从盒子可用个体中推最高期望伤害。需先导入 BOX。';
+      return `护盾盒内伤害：只从盒子可用个体中推最高期望伤害。${needBoxHint()}`;
     }
-    return '只搜索盒子里已有、且符合本场资格的个体（可用 / 已有双轨）。需先导入 BOX。';
+    return `只搜索盒子里已有、且符合本场资格的个体（可用 / 已有双轨）。${needBoxHint()}`;
   }
-  return '假想满级目标四档：列出升阶、超级进化、捕捉等缺口，达标线为定稿 ≥90%。需先导入 BOX。';
+  return `假想满级目标四档：列出升阶、超级进化、捕捉等缺口，达标线为定稿 ≥90%。${needBoxHint()}`;
 }
 
 function renderMode() {
@@ -613,9 +636,6 @@ function renderMode() {
     }
   } else {
     $('modeHint').textContent = modeHintText(state.mode, state.selectedKind, f);
-    if (needsBox && !hasBox()) {
-      $('modeHint').textContent += ' （尚未导入盒子，请先点「导入 BOX」。）';
-    }
   }
   $('levelRow').hidden = state.mode !== 'search';
   $('banPanel').hidden = state.mode !== 'recommend';
@@ -631,7 +651,7 @@ function renderMode() {
       : '全图鉴推荐：点「禁用」按变体精确禁用后「按禁用重推」；点卡片或「换非异色」可把异色换成普通种再试算（不连带禁普通种）。';
   }
   const beatable = state.mode === 'beatable' || state.selectedKind === 'beatable';
-  $('fightPickBlock').hidden = state.mode === 'multi' || beatable;
+  $('fightPickBlock').hidden = state.mode === 'multi' || beatable || state.selectedKind === 'candy';
   const spotlight = document.querySelector('.spotlight');
   if (spotlight) spotlight.hidden = beatable || state.mode === 'multi';
   const beatablePanel = $('beatablePanel');

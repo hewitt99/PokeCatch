@@ -20,6 +20,7 @@ const sharedScripts = new Map([
   ['/js/box.mjs', [new URL('./box.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
   ['/js/substitute.mjs', [new URL('./substitute.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
   ['/js/save.mjs', [new URL('./save.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/js/pool.mjs', [new URL('./pool.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
   ['/js/beatable.mjs', [new URL('./beatable.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
 ]);
 

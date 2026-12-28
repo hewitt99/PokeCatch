@@ -113,8 +113,8 @@ test('summarizeSubstitute computes minTargetRank, minParityRank, softCap, and sh
   assert.equal(res.ownedRank, 0);
   assert.equal(res.rows[0].isOwned, true);
   assert.equal(res.rows[1].isSoftCap, true);
-  assert.match(res.shinyBonusNote, /卡洛斯 \+0%/);
   assert.match(res.shinyBonusNote, /丰缘 \+4%/);
+  assert.doesNotMatch(res.shinyBonusNote, /卡洛斯/);
   assert.match(res.summaryText, /R1 达标/);
   assert.match(res.summaryText, /R2 完全平替/);
   assert.match(res.summaryText, /至少需升 1 阶/);

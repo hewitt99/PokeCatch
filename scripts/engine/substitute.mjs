@@ -258,10 +258,12 @@ export function meetsTarget(row, targetPct = 0.9) {
   return wins / n >= targetPct - 1e-12;
 }
 
-export function formatShinyBonusNote(replacedPoke, replacementPoke, shinyBonuses = {}) {
+export function formatShinyBonusNote(replacedPoke, replacementPoke, shinyBonuses = {}, gameData) {
+  const byId = gameData ? pokeMapOf(gameData) : null;
   const fmt = (p) => {
     if (!p) return '未知';
-    const reg = p.region || '';
+    const base = p.is_mega && byId ? byId.get(Number(p.base_id)) : null;
+    const reg = (base && base.region) || p.region || '';
     const zh = REGION_LABEL[reg] || reg || '未知';
     const pct = Math.round((Number(shinyBonuses?.[reg] || 0)) * 100);
     return `${p.name}（${zh} +${pct}%）`;
@@ -431,7 +433,7 @@ export function summarizeSubstitute({
     minParityRank,
     softCap,
     ownedRank,
-    shinyBonusNote: formatShinyBonusNote(replacedPoke, replacementPoke, shinyBonuses),
+    shinyBonusNote: formatShinyBonusNote(replacedPoke, replacementPoke, shinyBonuses, gameData),
     summaryText: `${repName}：${parts.join('，')}`,
   };
 }

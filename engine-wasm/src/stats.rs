@@ -207,7 +207,13 @@ pub fn shiny_stat(mon: &Mon, ctx: &StatContext, data: &GameData) -> f64 {
             return ov;
         }
         if let Some(p) = data.poke(mon.id) {
-            if let Some(reg) = p.region.as_deref() {
+            // Live `Gs`: Mega shiny dex uses the base species region, not Kalos.
+            let region_id = if p.is_mega { p.base_id } else { mon.id };
+            let reg = data
+                .poke(region_id)
+                .and_then(|base| base.region.as_deref())
+                .or(p.region.as_deref());
+            if let Some(reg) = reg {
                 return ctx.shiny_bonus_by_region.get(reg).copied().unwrap_or(0.0);
             }
         }

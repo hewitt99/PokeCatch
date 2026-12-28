@@ -218,9 +218,14 @@ dialog::backdrop { background: #00000088; }
 .dialog-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
 .dialog-body h3 { font-size: 16px; }
 .dialog-row { display: flex; gap: 8px; align-items: center; }
-.dialog-row input[type="file"] { flex: 1; }
+.dialog-row input[type="file"],
+.file-hidden {
+  position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+}
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
-#boxPaste {
+.paste-area,
+#boxPaste,
+#savePaste {
   width: 100%; min-height: 160px; resize: vertical; font: 12px/1.45 var(--mono);
   background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
   color: var(--ink);
@@ -508,5 +513,11 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
   .next { display: block; width: 100%; margin-top: 14px; }
   #summary { display: none; }
   .top .engine { flex: 1 1 100%; order: 3; }
-  .box-bar { order: 2; }
+  .box-bar { order: 2; width: 100%; justify-content: flex-start; }
+  .kind-chips {
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  }
+  footer { flex-wrap: wrap; gap: 10px; }
+  #status { white-space: normal; }
+  #progress { min-width: 0; flex: 1 1 140px; }
 }

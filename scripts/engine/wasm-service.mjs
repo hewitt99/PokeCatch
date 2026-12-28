@@ -11,6 +11,8 @@ import { cpus } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseBoxDocument } from './box.mjs';
+import { parseSaveDocument, boxDocFromSave, shinyDexBonuses } from './save.mjs';
+import { applyBoxRowBattleFields, poolEntryFromRow } from './pool.mjs';
 import {
   isSubstituteSupported,
   parseRankRange,
@@ -86,6 +88,7 @@ function importBoxWithData(gameData, text) {
       doc.warnings.push(`第 ${row.line} 行 ${row.code} 名称不一致，按编号计算`);
     }
     names.set(row.id, row.name);
+    applyBoxRowBattleFields(gameData, row, doc);
     return true;
   });
   return doc;
@@ -228,17 +231,7 @@ function resolveSubstituteTeam(doc, gd, tokens, levelMode) {
   return tokens.map((tok, i) => {
     const row = byUid.get(tok) || byLine.get(tok) || (byCode.get(tok)?.length === 1 ? byCode.get(tok)[0] : null);
     if (row) {
-      return {
-        uid: row.uid,
-        id: row.id,
-        level: levelMode === 'max' ? maxLv : row.level,
-        xp: 0,
-        rank: row.rank || 0,
-        shiny: !!row.shiny,
-        taste: null,
-        ban: [],
-        away: false,
-      };
+      return poolEntryFromRow(row, { maxLevel: levelMode === 'max', maxLv });
     }
     return parseInlineSubMon(gd, tok, i, levelMode);
   });
@@ -584,6 +577,9 @@ export function createWasmService({ poolSize } = {}) {
         levelMode,
       });
       const doc = prepared.boxDoc;
+      if (!(doc.bonuses || []).length) {
+        doc.bonuses = shinyDexBonuses(prepared.saveDoc, gd);
+      }
       const shinyBonuses = {};
       for (const b of doc.bonuses || []) {
         const rk = REGION_ZH.get(b.region);
@@ -653,17 +649,9 @@ export function createWasmService({ poolSize } = {}) {
             runs: 0,
             total: 1,
           });
-          const boxEntries = doc.rows.map((r) => ({
-            uid: r.uid,
-            id: r.id,
-            level: gd.config?.MAX_LEVEL || 100,
-            xp: 0,
-            rank: r.rank || 0,
-            shiny: !!r.shiny,
-            taste: null,
-            ban: [],
-            away: false,
-          }));
+          const boxEntries = doc.rows.map((r) =>
+            poolEntryFromRow(r, { maxLevel: true, maxLv: gd.config?.MAX_LEVEL || 100 }),
+          );
           const res = await pool.call(
             { op: 'search_target', fight, box_mons: boxEntries, tier: 'parity' },
             signal,
@@ -794,15 +782,22 @@ export function createWasmService({ poolSize } = {}) {
     let doc = null;
     const shinyBonuses = {};
     const awaySet = new Set(snap?.away || []);
+    const saveDoc = input.save != null ? parseSaveDocument(input.save) : null;
     if (input.text != null) {
       doc = importBoxWithData(gd, input.text);
       warnings.push(...doc.warnings);
-      for (const b of doc.bonuses || []) {
-        const rk = REGION_ZH.get(b.region);
-        if (rk) shinyBonuses[rk] = b.bonus;
-      }
+    } else if (saveDoc) {
+      doc = boxDocFromSave(saveDoc, gd);
+      warnings.push(...doc.warnings);
     } else if (mode !== 'recommend' && mode !== 'xp' && mode !== 'substitute') {
-      throw new Error(`模式 ${mode} 需要提供 --box 文件`);
+      throw new Error(`模式 ${mode} 需要提供 --box 文件或 --save 存档`);
+    }
+    if (doc && !(doc.bonuses || []).length && saveDoc) {
+      doc.bonuses = shinyDexBonuses(saveDoc, gd);
+    }
+    for (const b of doc?.bonuses || []) {
+      const rk = REGION_ZH.get(b.region);
+      if (rk) shinyBonuses[rk] = b.bonus;
     }
 
     const fight = xpResolved?.spec
@@ -811,23 +806,14 @@ export function createWasmService({ poolSize } = {}) {
 
     const toPoolEntry = (row) => {
       const strength = snap?.taste?.[row.uid];
-      const taste =
-        row.up && row.down && Number.isFinite(strength) && strength > 0
-          ? { h: row.down, up: { [row.up]: strength } }
-          : null;
-      return {
-        uid: row.uid,
-        id: row.id,
-        level: levelMode === 'max' ? gd.config?.MAX_LEVEL || 100 : row.level,
-        xp: 0,
-        rank: row.rank || 0,
-        shiny: !!row.shiny,
-        taste,
-        ban: Array.isArray(snap?.ban?.[row.uid])
-          ? snap.ban[row.uid].map(String)
-          : [],
-        away: awaySet.has(row.uid),
-      };
+      const snapBan = snap?.ban?.[row.uid];
+      return poolEntryFromRow(row, {
+        maxLevel: levelMode === 'max',
+        maxLv: gd.config?.MAX_LEVEL || 100,
+        tasteStrength: Number.isFinite(strength) ? strength : undefined,
+        ban: Array.isArray(snapBan) ? snapBan : undefined,
+        away: Array.isArray(snap?.away) ? awaySet.has(row.uid) : undefined,
+      });
     };
 
     const boxEntries = doc ? doc.rows.map(toPoolEntry) : [];

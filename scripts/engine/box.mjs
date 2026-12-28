@@ -89,7 +89,18 @@ function addMon(doc, row, line) {
     const note = cube ? '' : '宝可方块为否但有增减属性，';
     doc.warnings.push(`第 ${line} 行 ${code}：${note}口味强度未知，不能推定已喂满`);
   }
-  doc.rows.push({ line, uid: `box${line}`, code, name, level: +level, rank: +rank, shiny, cube, up, down });
+  const entry = { line, uid: `box${line}`, code, name, level: +level, rank: +rank, shiny, cube, up, down };
+  if (Object.hasOwn(row, '当前状态')) {
+    doc.statusColumn = true;
+    const status = String(row['当前状态'] || '').trim();
+    if (status) entry.status = status;
+  }
+  if (Object.hasOwn(row, '禁用变化技')) {
+    doc.banColumn = true;
+    const banText = String(row['禁用变化技'] || '').trim();
+    if (banText) entry.banText = banText;
+  }
+  doc.rows.push(entry);
 }
 
 function addProgress(doc, kind, { 地区: region, 编号: code, 状态: status, 进度 }) {
@@ -124,7 +135,17 @@ function addStone(doc, { 超级宝可梦, 普通石: normal, 异色石: shiny })
  */
 export function parseBoxDocument(text) {
   const lines = String(text ?? '').split(/\r\n?|\n/).map((s) => s.trim());
-  const doc = { rows: [], total: 0, errors: [], warnings: [], progress: [], stones: [], bonuses: [] };
+  const doc = {
+    rows: [],
+    total: 0,
+    errors: [],
+    warnings: [],
+    progress: [],
+    stones: [],
+    bonuses: [],
+    statusColumn: false,
+    banColumn: false,
+  };
   const reject = (line, reason) => doc.errors.push({ line, reason });
   const warn = (line, reason) => doc.warnings.push(`第 ${line} 行：${reason}`);
   let section = '';
@@ -153,7 +174,12 @@ export function parseBoxDocument(text) {
   if (!doc.errors.length) {
     doc.total = readTable(lines, box, BOX, reject, (row, line) => addMon(doc, row, line)) ?? 0;
   }
-  doc.warnings.push('BOX 未提供外出状态，个体可用性未核实');
+  if (doc.statusColumn) {
+    doc.warnings.push('外出按 BOX「当前状态」读取：培育屋 / 地下探险中');
+  } else {
+    doc.warnings.push('BOX 未提供外出状态，个体可用性未核实');
+  }
+  if (doc.banColumn) doc.warnings.push('禁招按 BOX「禁用变化技」读取');
   for (const [name, kind] of KINDS) {
     if (kind === 'legmega') continue;
     if (!doc.progress.some((p) => p.kind === kind)) doc.warnings.push(`缺少${name}进度`);

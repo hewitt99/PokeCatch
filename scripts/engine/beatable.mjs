@@ -9,7 +9,10 @@ import {
   leagueClearedTier,
   legendUnlocked,
   regionKeysFromSave,
+  tasteFromMon,
+  awayUidsFromSave,
 } from './save.mjs';
+import { banListFrom, poolEntryFromRow } from './pool.mjs';
 
 export const BEATABLE_PCT = 0.25;
 export const BEATABLE_RUNS = 60;
@@ -81,6 +84,7 @@ export function resolveEventTeam(saveDoc, boxRows, teamKey, { levelMode = 'real'
   }
   const used = new Set();
   const team = [];
+  const away = awayUidsFromSave(saveDoc.raw);
   for (const uid of uids) {
     const saveMon = saveDoc.monsByUid.get(String(uid));
     if (!saveMon) {
@@ -94,20 +98,23 @@ export function resolveEventTeam(saveDoc, boxRows, teamKey, { levelMode = 'real'
     }
     used.add(hit.row.uid);
     if (hit.note) notes.push(`${hit.row.uid}: ${hit.note}`);
+    const saveTaste = tasteFromMon(saveMon);
+    const entry = poolEntryFromRow(
+      {
+        ...hit.row,
+        taste: saveTaste || hit.row.taste,
+        ban: Array.isArray(saveMon.ban) ? saveMon.ban : hit.row.ban,
+        away: away.has(String(uid)) || !!hit.row.away,
+      },
+      { maxLevel: levelMode === 'max', maxLv },
+    );
     team.push({
-      uid: hit.row.uid,
+      ...entry,
       saveUid: String(uid),
-      id: hit.row.id,
-      level: levelMode === 'max' ? maxLv : hit.row.level,
-      xp: 0,
-      rank: hit.row.rank || 0,
-      shiny: !!hit.row.shiny,
-      taste: null,
-      ban: [],
-      away: false,
       name: hit.row.name,
       code: hit.row.code,
       match: hit.match,
+      ban: banListFrom(entry.ban),
     });
   }
   if (!team.length) return { ok: false, status: 'missing', team: [], gaps, notes };

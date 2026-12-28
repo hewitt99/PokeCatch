@@ -23,7 +23,7 @@
       <span id="coresBadge" class="badge" hidden></span>
       <button id="retry" hidden>重新加载</button>
     </div>
-    <div class="box-bar" title="导入完整存档 JSON + ## BOX；可打过扫描须双导入">
+    <div class="box-bar" title="导入完整存档即可生成盒子；也可另导 Markdown BOX">
       <span id="saveCount" class="box-count meta">未导存档</span>
       <button type="button" id="importSave" disabled>导入存档</button>
       <button type="button" id="clearSave" class="text" hidden>清存档</button>
@@ -196,12 +196,12 @@
   <dialog id="boxDialog">
     <form method="dialog" id="boxForm" class="dialog-body">
       <h3>导入 BOX</h3>
-      <p class="hint">格式与 CLI 相同：Markdown <code>## BOX</code> 八列表（编号、名称、等级、等阶、异色、宝可方块、增益、减益）。支持文件、拖入或粘贴。</p>
+      <p class="hint">Markdown <code>## BOX</code> 表。八列即可；练度导出若带「禁用变化技 / 当前状态」会一并读取。没有口味强度，不能推定已喂满。支持文件、拖入或粘贴。</p>
       <div class="dialog-row">
-        <input id="boxFile" type="file" accept=".txt,.md,text/plain,text/markdown">
+        <input id="boxFile" class="file-hidden" type="file" accept=".txt,.md,text/plain,text/markdown">
         <button type="button" id="boxPick">选择文件</button>
       </div>
-      <textarea id="boxPaste" rows="10" placeholder="粘贴 box.txt 全文…" spellcheck="false"></textarea>
+      <textarea id="boxPaste" class="paste-area" rows="10" placeholder="粘贴 box.txt 全文…" spellcheck="false"></textarea>
       <div id="boxPreview" class="box-preview" hidden></div>
       <p id="importStatus" class="hint"></p>
       <div class="dialog-actions">
@@ -214,12 +214,12 @@
   <dialog id="saveDialog">
     <form method="dialog" id="saveForm" class="dialog-body">
       <h3>导入完整存档 JSON</h3>
-      <p class="hint">游戏导出的完整存档（含 <code>elite</code> / <code>eliteLeague</code> / <code>eventTeams</code> / <code>mons</code>）。确认后会从 <code>mons[]</code> 自动生成盒子（保留 uid，专属队可直接对齐）；仍可再导入正式 BOX 覆盖。</p>
+      <p class="hint">粘贴或选择游戏导出的完整存档 JSON。确认后自动生成盒子，并带上口味、禁招、外出和异色图鉴加成。也可把 JSON 直接拖进页面。</p>
       <div class="dialog-row">
-        <input id="saveFile" type="file" accept=".json,application/json,text/plain">
+        <input id="saveFile" class="file-hidden" type="file" accept=".json,application/json,text/plain">
         <button type="button" id="savePick">选择文件</button>
       </div>
-      <textarea id="savePaste" rows="8" placeholder="粘贴存档 JSON…" spellcheck="false"></textarea>
+      <textarea id="savePaste" class="paste-area" rows="8" placeholder="粘贴存档 JSON…" spellcheck="false"></textarea>
       <div id="savePreview" class="box-preview" hidden></div>
       <p id="saveImportStatus" class="hint"></p>
       <div class="dialog-actions">

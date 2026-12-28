@@ -12,7 +12,7 @@ const help = `用法：npm run engine -- [选项]
   --fight zone:150             指定场次；默认读取当前目录的 box.txt（recommend 可免 box）
   --team 12,156,179            按行号、box行号或唯一的 #编号 指定顺序
   --mode manual|search|target|recommend|multi|xp|substitute|beatable|taste|summary  有队伍默认手选，否则盒内推导；substitute(简写 sub) 做单槽位 R0–R5 平替试算；beatable 扫下一档精英可打过（须 --save；缺 --box 时从存档 mons 生成）；taste 预测一只精灵接下来的彩虹口味（须 --save --mon）；summary 把完整存档收成结构化摘要（须 --save，不跑战斗）
-  --save save.json             beatable / taste / summary：完整游戏存档 JSON（beatable 可自动生成 BOX）
+  --save save.json             beatable / taste / summary / 胜率：完整游戏存档 JSON（缺 BOX 时可生成盒子）
   --mon uid|#25|名字           taste / summary：哪一只。同名多只时改用 uid
   --draws 100                  taste：往前预测几次彩虹（默认 100，最多 10000）
   --ref                        beatable：未达 25% 时附带目标·天花板培养参考
@@ -108,7 +108,12 @@ async function main() {
   if (!v.list) {
     if (v.box) {
       text = await readFile(v.box, 'utf8');
-    } else if ((mode === 'recommend' && backend === 'wasm') || mode === 'xp' || mode === 'beatable') {
+    } else if (
+      (mode === 'recommend' && backend === 'wasm') ||
+      mode === 'xp' ||
+      mode === 'beatable' ||
+      (backend === 'wasm' && v.save)
+    ) {
       text = undefined;
     } else if (mode === 'substitute') {
       text = await readFile('box.txt', 'utf8').catch(() => undefined);
@@ -118,9 +123,11 @@ async function main() {
   }
 
   let save;
-  if (mode === 'beatable') {
-    if (!v.save) throw new Error('beatable 需要 --save 完整存档 JSON');
+  if (v.save && mode !== 'taste' && mode !== 'summary') {
     save = JSON.parse(await readFile(v.save, 'utf8'));
+  }
+  if (mode === 'beatable' && !save) {
+    throw new Error('beatable 需要 --save 完整存档 JSON');
   }
 
   const result = await request(action, {

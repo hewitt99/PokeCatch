@@ -6,6 +6,9 @@
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { unpackSave } from './save.mjs';
+
+export { unpackSave };
 
 export const TASTE_ORDER = ['atk', 'def', 'spa', 'spd', 'spe'];
 
@@ -128,43 +131,6 @@ export function describeTaste(taste) {
     likedStat: liked ? TASTE_LABEL[liked].stat : null,
     up: { ...taste.up },
   };
-}
-
-function uidTime(uid) {
-  return typeof uid === 'string' && /^[0-9a-z]{8}/.test(uid) ? parseInt(uid.slice(0, 8), 36) : NaN;
-}
-
-function unpackMon(row, regions, places) {
-  if (!Array.isArray(row)) return row;
-  const mon = { shiny: false };
-  if (row[0] != null) mon.uid = row[0];
-  if (row[1] != null) mon.id = row[1];
-  if (row[2] != null) mon.level = row[2];
-  if (row[3] != null) mon.xp = row[3];
-  if (row[4] != null) mon.reg = regions[row[4]];
-  if (row[5] != null) mon.where = places[row[5]];
-  const stamp = uidTime(row[0]);
-  if (Number.isSafeInteger(row[6]) && Math.abs(row[6]) < 1e15 && Number.isSafeInteger(stamp)) {
-    mon.caughtAt = stamp + row[6];
-  }
-  if (row[7] && typeof row[7] === 'object' && !Array.isArray(row[7])) Object.assign(mon, row[7]);
-  return mon;
-}
-
-/** Unpack SaveWire fmt 2 so taste / td in the extra object survive. */
-export function unpackSave(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('存档必须是 JSON 对象');
-  }
-  if (raw.fmt !== 2 || !raw.mz || typeof raw.mz !== 'object') return raw;
-  const wire = raw.mz;
-  const save = { ...raw };
-  delete save.mz;
-  delete save.fmt;
-  const regions = Array.isArray(wire.r) ? wire.r : [];
-  const places = Array.isArray(wire.w) ? wire.w : [];
-  save.mons = Array.isArray(wire.m) ? wire.m.map((row) => unpackMon(row, regions, places)) : [];
-  return save;
 }
 
 export function parseSaveJson(text) {

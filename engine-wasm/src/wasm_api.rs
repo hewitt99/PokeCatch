@@ -652,6 +652,7 @@ mod tests {
             under_max_floor: None,
             under_force_max_level: None,
             wb_boost: None,
+            casino_ok: None,
             shiny_bonuses: Default::default(),
             trainer_key: None,
             route_grind: false,
@@ -740,6 +741,21 @@ mod tests {
         let r2 = run_xp_trial(&rw, &team, 200, &gd, false);
         assert!(r2.error.is_none(), "wild route xp err: {:?}", r2.error);
         assert!(r2.xp.unwrap_or(0) > 0, "expected positive wild route XP, got {:?}", r2.xp);
+    }
+
+    #[test]
+    fn shiny_mega_uses_base_species_region() {
+        use crate::stats::{shiny_stat, Mon, StatContext};
+        let gd = load_gd();
+        let mut ctx = StatContext::default();
+        ctx.shiny_bonus_by_region.insert("kanto".into(), 0.08);
+        ctx.shiny_bonus_by_region.insert("kalos".into(), 0.0);
+        let mega = Mon::new_ally("mega".into(), 70031, 100, 5, true, None, vec![]);
+        let base = Mon::new_ally("base".into(), 3, 100, 5, true, None, vec![]);
+        assert!((shiny_stat(&mega, &ctx, &gd) - 0.08).abs() < 1e-9);
+        assert!((shiny_stat(&base, &ctx, &gd) - 0.08).abs() < 1e-9);
+        let foe = Mon::new_foe("foe".into(), 70031, 100, true);
+        assert!((shiny_stat(&foe, &ctx, &gd) - gd.cfg.shiny_stat_bonus).abs() < 1e-9);
     }
 
     #[test]

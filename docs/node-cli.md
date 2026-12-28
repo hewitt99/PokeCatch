@@ -23,7 +23,7 @@ npm run engine -- --help
 | 练级 XP 试算 | ✅ | `--mode xp` |
 | 地下多通道互斥配队 | ✅ | `--fight underground:multi` |
 | 单槽位平替 R0–R5 | ✅ | `--mode substitute`（简写 `sub`） |
-| 存档扫可打过精英（≥25%） | ✅ | `--mode beatable --save …`（缺 BOX 时从存档 mons 生成；可选 `--box` / `--ref`） |
+| 存档扫可打过精英（≥25%） | ✅ | `--mode beatable --save …`（缺 BOX 时从存档 mons 生成，含口味/禁招/外出/异色图鉴；可选 `--box` / `--ref`） |
 | 一只精灵的彩虹口味 | ✅ | `--mode taste --save … --mon …`（默认往前 100 次；不跑战斗） |
 | 完整存档结构化摘要 | ✅ | `--mode summary --save …`（去掉图鉴、赌场等大块字段；不跑战斗） |
 | 对照原生 Playwright 沙箱 | ✅ | `--backend chromium` |
@@ -57,7 +57,7 @@ npm run engine -- --help
 | `--fight <key>` | string | 场次键（见 §5） |
 | `--team <tokens>` | string | 逗号分隔队员（见 §6） |
 | `--mode <m>` | string | `manual` / `search` / `target` / `recommend` / `multi` / `xp` / `substitute`（`sub`） / `beatable` / `taste` / `summary` |
-| `--save <json>` | string | beatable / taste / summary：完整游戏存档 JSON。beatable 可与 `--box` 双导入 |
+| `--save <json>` | string | beatable / taste / summary / 胜率：完整游戏存档 JSON。缺 `--box` 时 WASM 胜率与可打过扫可从存档生成盒子 |
 | `--mon <uid\|#id\|名字>` | string | taste / summary：哪一只。同名或多只同编号时改用 uid |
 | `--draws <n>` | string | taste：往前预测几次彩虹。默认 100，范围 1..10000 |
 | `--ref` | bool | beatable：未达 25% 时附带目标·天花板培养参考 |
@@ -121,7 +121,7 @@ npm run engine -- --help
 
 ### beatable 约束
 
-- **存档必填** `--save`；`--box` 可选。无 BOX 时从存档 `mons[]` 生成盒子（保留 uid）。
+- **存档必填** `--save`；`--box` 可选。无 BOX 时从存档 `mons[]` 生成盒子（保留 uid，并带上口味强度、禁招、外出与异色图鉴加成）。Markdown BOX 仍不提供口味强度。
 - 下一档来自 `elite` / `eliteLeague`（及已解锁传说的 I 档）；离线假设开放并在警告中注明。
 - 专属队：`eventTeams` uid → 优先 BOX 同 uid，否则 `id+shiny(+等阶)`；缺员 / 无队跳过。
 - 定稿 60 局，种子 `1000..1059`；阈值 **25%**。`--ref` 对未达标场次跑目标·天花板。
