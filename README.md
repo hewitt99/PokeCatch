@@ -86,6 +86,7 @@ npm run engine -- --mode xp --fight gym:9 --team 150@100,25@12:1 --level real --
 
 点开队伍、电脑或图鉴里的精灵详情卡时，家族里每一张小卡各自显示：该种类曾经收录过闪光，小卡左上角会出现一枚金色精灵球。得到过一次就一直算，箱子里现在没有闪光也会显示。只见过、尚未得到的不显示。没有家族小卡时，球改在立绘左上角。
 
+手机 Via：把 [`userscript/pokecatch-shiny-collected.user.js`](userscript/pokecatch-shiny-collected.user.js) 导入「设置 → 脚本」。格式与 Greasy Fork 油猴脚本相同，打开游戏详情卡即可看到同一枚金色精灵球。
 
 胜率是默认 **60 局**蒙特卡洛，和别人截图差几个百分点是抽样抖动。
 
